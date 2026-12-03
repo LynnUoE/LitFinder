@@ -13,24 +13,35 @@ LitFinder 是一个基于大语言模型的学术文献检索系统。用自然�
 - **Agent 检索**：LLM 通过 **function calling** 自己规划检索过程。它从 4 个工具中选择调用，并行执行多个聚焦的检索，阅读摘要，最后返回排好序、经过 grounding 校验的答案，每篇论文都附有推荐理由。
 - **MCP server**：同一套工具通过 **Model Context Protocol** 对外提供，Claude Code、Claude Desktop 或任何 MCP 宿主程序都可以直接用来检索文献。它还把宿主程序的 Agent 连接到 **GitHub**，提供读取仓库 issue 和 pull request 的只读工具。
 - **不绑定服务商**：通过 `LLM_BASE_URL` / `LLM_MODEL` 可以使用 OpenAI，或任何兼容 OpenAI 接口的服务（例如火山方舟）。
+- **Web 应用**：用 Vite 构建的 React + TypeScript 单页应用，由 Flask 托管。Agent 模式下，每次工具调用都会实时推送到页面上（Server-Sent Events），同时显示它找到的内容和累计的 token 用量。
 - **账号**：可选用 GitHub 或 Google 登录，把收藏的论文、收藏夹、检索历史和以往的 Agent 结果保存在 PostgreSQL 中；检索从不需要账号。
 
 ## 架构
 
 ```mermaid
 flowchart LR
+    SPA["React 应用<br/>(Vite + TypeScript)"]
     subgraph Backend [Flask 后端]
         Pipeline["查询处理器<br/>(Structured Outputs)"]
         Searcher["检索<br/>语义搜索 → 引文扩展<br/>→ cross-encoder 重排"]
         Agent["研究 Agent<br/>(function calling 循环)"]
+        Auth["auth.py<br/>(OAuth、会话、CSRF)"]
+        Library["library.py<br/>(收藏、收藏夹、历史)"]
         MCP[mcp_server.py]
         Tools["tools.py<br/>search_papers, get_paper<br/>search_authors, get_author_papers"]
     end
-    UI[Web 界面] -->|/api/search| Pipeline
-    UI -->|/api/agent-search/stream| Agent
+    SPA -->|/api/search| Pipeline
+    SPA -->|"/api/agent-search/stream (SSE)"| Agent
+    SPA -->|"/api/saved, /api/collections,<br/>/api/history, /api/agent-runs"| Library
+    SPA -->|"/api/auth/*, /api/me"| Auth
     Host["MCP 宿主<br/>(Claude Code / Desktop)"] -->|stdio 或 HTTP| MCP
     Pipeline --> Searcher
     Agent --> Tools
+    Pipeline -.->|"历史（已登录）"| Library
+    Agent -.->|"结果（已登录）"| Library
+    Auth <--> IdP[("GitHub / Google OAuth")]
+    Auth --> PG[(PostgreSQL)]
+    Library --> PG
     MCP --> GH[github_tools.py]
     GH --> GitHub[(GitHub API)]
     MCP --> Tools
@@ -41,6 +52,10 @@ flowchart LR
 ```
 
 `tools.py` 是检索工具唯一的实现：Agent 通过 function calling 调用它，MCP server 把它提供给外部宿主程序。
+
+Flask 以同源方式同时提供 React 应用（构建结果在 `web/dist`）和 API。前端用 `fetch` 发送 POST 请求来读取 Agent 的事件流，而不是用 `EventSource`：这样请求体就是与 `/api/agent-search` 相同的 JSON，流开始之前的错误会以带状态码的 JSON 返回，也不会自动重连、再开始一次运行并白白付费。
+
+账号是可选的：没有 `DATABASE_URL` 和 OAuth 应用时，后端就是一个无状态的检索服务，Web 应用把收藏的论文和最近的检索保存在浏览器中。配置了它们和 `SECRET_KEY` 之后，`auth.py` 负责 GitHub 或 Google 登录，`library.py` 把每个登录用户收藏的论文、收藏夹、检索历史和 Agent 结果保存在 PostgreSQL 中（[账号](#账号)）。
 
 ## 快速开始
 
@@ -142,7 +157,7 @@ alembic -c backend/alembic.ini upgrade head && alembic -c backend/alembic.ini ch
   带 `__Host-` 前缀时，浏览器只接受来自这个主机、经由 https 设置的该 cookie，所以其他主机（比如另一个 `*.sslip.io` 域名）无法设置它。使用 `SameSite=Lax`（而不是 `Strict`），cookie 才能随服务商的重定向一起回来。
 - **登录用户的写操作**（`POST /api/auth/logout`、`DELETE /api/me`，以及收藏与历史接口的 `POST`、`PUT`、`PATCH` 和 `DELETE` 请求）需要在 `X-CSRF-Token` 头中带上 `/api/me` 返回的 `csrf_token`；浏览器发送的 `Origin` 与 `PUBLIC_URL` 的源不一致时会被拒绝（`403`，`code: "csrf"`）。
 - **`DELETE /api/me`** 删除账号及其保存的全部数据。退出登录只清除当前浏览器的会话；更换 `SECRET_KEY` 会让所有人退出登录。
-- 登录失败时，浏览器会回到 `/?auth_error=<原因>`：`expired`（这个浏览器没有发起过登录，或登录超过了 10 分钟）、`state`（`state` 不匹配，例如在另一个标签页又发起了一次登录）、`denied`（在服务商处取消）、`provider`（服务商拒绝了授权码或资料请求，例如 client secret 不对；服务器日志里有服务商返回的错误码）或 `unavailable`（登录未开启，或数据库不可用）。回调地址与 OAuth 应用登记的不一致时，服务商会直接报错，不会把浏览器送回来。
+- 登录失败时，浏览器会回到 `/?auth_error=<原因>`：`expired`（这个浏览器没有发起过登录，或登录超过了 10 分钟）、`state`（`state` 不匹配，例如在另一个标签页又发起了一次登录）、`denied`（在服务商处取消）、`provider`（服务商拒绝了授权码或资料请求，例如 client secret 不对；服务器日志里有服务商返回的错误码）或 `unavailable`（登录未开启，或数据库不可用）。回调地址与 OAuth 应用登记的不一致时，Google 会在自己的页面上报错；GitHub 也可能这样报错，或者改为把浏览器送到 OAuth 应用登记的回调地址（见[常见问题](#常见问题)）。
 
 **配置步骤。** 登录需要你自己在 GitHub 和 Google 创建 OAuth 应用；配置一个服务商就够了。
 
@@ -432,7 +447,7 @@ pytest                      # 后端
 npm --prefix web test       # 前端（先运行 npm --prefix web ci）
 ```
 
-605 个后端测试离线运行，大约 3 秒完成，用假的 LLM、OpenAlex、reranker、流水线检索器和 OAuth 客户端替代真实服务。测试不使用 `backend/.env` 里的 LLM 和 OpenAlex key，并把 LLM 指向本机一个没有服务监听的端口，因此不会花费 API 额度。365 个前端测试（Vitest 和 React Testing Library）在 jsdom 中运行，`fetch` 被替换成测试桩，大约 7 秒完成。覆盖范围：
+605 个后端测试离线运行，大约 3 秒完成，用假的 LLM、OpenAlex、reranker、流水线检索器和 OAuth 客户端替代真实服务。测试不使用 `backend/.env` 里的 LLM 和 OpenAlex key，并把 LLM 指向本机一个没有服务监听的端口，因此不会花费 API 额度。365 个前端测试（Vitest 和 React Testing Library）在 jsdom 中运行，`fetch` 被替换成测试桩，大约 6 秒完成。覆盖范围：
 
 - 检索：语义搜索、关键词检索式融合、重复论文合并、过滤条件、重排、引用先验、引文扩展、各策略的默认配置、OpenAlex 额度用尽和请求超时、不暴露 API key 的 OpenAlex 请求错误
 - 评测指标
@@ -536,15 +551,23 @@ Web 应用由 gunicorn 运行（`backend/wsgi.py`）。应用启动失败时（�
 - **OpenAlex 每次检索都要计费。** 一次流水线检索发 2 个请求（`multi_query` 为 10 个），有 API key 时每天的免费额度约可支持 900 次检索。语义搜索还限制每秒 1 次请求。OpenAlex 的数据本身也有错误：LoRA 论文的标题登记错了，DDPM 的摘要是另一篇论文的。
 - **Agent 的推荐理由是自由文本。** 论文 ID 经过 grounding 校验，但推荐理由中仍可能有小错误。
 - **非 OpenAI 服务商。** 降级到 JSON mode 的逻辑有单元测试覆盖，但还没有在非 OpenAI 的服务商上实际运行过。
+- **用量限制和 Agent 并发上限只在单个进程内生效。** 用量计数器和"同时最多 6 个 Agent 检索"的上限都保存在服务器进程的内存里（镜像运行的是一个带 16 个线程的 gunicorn 进程），进程重启后清零；多个进程会各自计数（那样就需要共享的计数器，例如放在 PostgreSQL 里）。每个访客的上限按 IP 地址计算，而不是按账号，所以登录并不会提高上限。
+- **无法单独结束某个会话。** 会话是一个签名 cookie，自登录起 14 天有效且不会续期，所以活跃用户每 14 天要重新登录一次。退出登录只清除当前浏览器里的会话；删除账号会结束该账号的所有会话，更换 `SECRET_KEY` 会让所有人退出登录。要在别处单独结束某个会话，需要把会话保存在服务器上。
+- **GitHub 登录和 Google 登录是两个独立的账号。** 同一个人用两种方式登录，会得到两份独立的收藏和历史。要把它们关联起来，需要一张记录每个用户各个登录身份的表。
+- **只有 Agent 检索会推送进度。** 流水线检索运行时显示的步骤按典型耗时推进，并不是服务器发来的事件。Agent 检索只在它的页面打开时运行：离开页面就会停止，也没有在后台继续运行、稍后可以回来查看的任务。
 
 ## 常见问题
 
-- **macOS 上服务器启动不了。** 5000 端口被隔空播放接收器占用，默认端口已改为 5001。
+- **macOS 上服务器启动不了。** 5000 端口被隔空播放接收器占用，默认端口是 5001。
+- **页面提示 "The frontend isn't built"。** 用 `npm --prefix web ci && npm --prefix web run build` 构建前端，或使用 http://localhost:5173 上的 Vite 开发服务器。如果已经构建过，删掉 `backend/.env` 里的 `STATIC_FOLDER` 行，它让 Flask 去别的目录找构建结果；服务器启动时日志里的警告会写出它找的是哪个目录。
 - **检索失败，提示 "rate-limited"。** 在 `backend/.env` 中加上 `OPENALEX_API_KEY`。
 - **提示 "OpenAlex daily request budget exhausted"。** 当天的免费额度用完了，提示信息里写了多久后重置。
 - **第一次启动很慢。** 服务器启动时会加载 reranker 模型，第一次启动需要从 Hugging Face 下载模型（约 90 MB）。
 - **检索返回 502。** `message` 字段里是 LLM 或 OpenAlex 的错误信息，常见原因是 key 无效（`invalid_api_key`）或额度用完（`insufficient_quota`）。
 - **推理模型（o 系列、gpt-5）报 `temperature` 参数错误。** 换成支持该参数的模型，例如 `gpt-4o` 或 `gpt-4.1`。
+- **Agent 的步骤在答案到达时才一起出现。** 浏览器和 Flask 之间有东西在缓冲或压缩事件流。用 Nginx 时，使用 `config/nginx.conf` 里的 `/api/agent-search/stream` location（关闭缓冲和 gzip）；用 Caddy 时，保留 `deploy/Caddyfile` 里的 `@compressible` matcher。检查时，把 [Agent 检索](#agent-检索function-calling)一节中的 `curl -N` 命令的地址从 5001 端口换成代理的地址，并加上 `-i --compressed`，让它像浏览器一样请求压缩：响应头里应该没有 `content-encoding`，事件应该逐个到达，而不是在最后一起出现。这条命令会真正运行一次 Agent 检索；[部署指南第 5 步](docs/deploy-ec2.zh-CN.md#5-检查)对生产环境做的是同一项检查。
+- **登录后提示 "The provider didn't confirm your sign-in"（`auth_error=provider`）。** GitHub 或 Google 拒绝了授权码或资料请求，通常是 client secret 与 client id 不匹配；服务器日志里有服务商返回的错误码。如果服务商显示的是关于重定向 URI 的错误页面，说明 OAuth 应用登记的回调地址不完全等于 `{PUBLIC_URL}/api/auth/<provider>/callback`。GitHub 不一定显示这样的页面：它可能改为把浏览器送到它登记的回调地址，于是你并没有取消的登录会停在另一个地址上，或者提示 "Sign-in was cancelled" 之类的错误；同样要检查这个设置。
+- **登录总是提示 "Sign-in took too long or was started in another tab"，或保存时提示 "This request came from another site."（`403`，`code: "csrf"`）。** 打开应用的地址不是 `PUBLIC_URL`，例如用了 `127.0.0.1` 而不是 `localhost`，或者 `PUBLIC_URL` 是 http://localhost:5173 却打开了 5001 端口。登录必须从 `PUBLIC_URL` 的主机发起；会话 cookie 在同一主机的所有端口之间共享，但登录用户的写操作必须来自 `PUBLIC_URL` 的源。请用 `PUBLIC_URL` 打开应用。
 - **健康检查返回 503 且 `checks.db.status` 为 `"error"`，或应用启动时因数据库错误退出。** `DATABASE_URL` 指向的数据库没有响应，或拒绝了用户名或密码；原因见服务器日志。使用 Docker Compose 时查看 `docker compose logs db`；`pgdata` 卷创建之后再修改 `POSTGRES_PASSWORD`，并不会改变数据库的密码。
 
 ## 致谢

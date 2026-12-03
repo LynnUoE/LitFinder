@@ -13,24 +13,35 @@ It started as my undergraduate dissertation at the University of Edinburgh (Scho
 - **Agent search**: the LLM plans the search itself through **function calling**. It picks from four tools, runs several focused searches in parallel, reads abstracts, and returns a ranked, grounded answer with a reason for each paper.
 - **MCP server**: the same tools are published over the **Model Context Protocol**, so Claude Code, Claude Desktop or any MCP host can search the literature directly. It also connects the host's agent to **GitHub**, with read-only tools for a repository's issues and pull requests.
 - **Provider-agnostic**: works with OpenAI or any OpenAI-compatible API (e.g. Volcano Engine Ark) through `LLM_BASE_URL` / `LLM_MODEL`.
+- **Web app**: a React + TypeScript single-page app built with Vite and served by Flask. In agent mode each tool call streams into the page as it runs (Server-Sent Events), with what it found and the running token count.
 - **Accounts**: optional sign-in with GitHub or Google keeps saved papers, collections, search history and past agent answers in PostgreSQL; searching never needs an account.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
+    SPA["React app<br/>(Vite + TypeScript)"]
     subgraph Backend [Flask backend]
         Pipeline["Query processor<br/>(Structured Outputs)"]
         Searcher["Retrieval<br/>semantic search → citation expansion<br/>→ cross-encoder rerank"]
         Agent["Research agent<br/>(function-calling loop)"]
+        Auth["auth.py<br/>(OAuth, session, CSRF)"]
+        Library["library.py<br/>(saved papers, collections, history)"]
         MCP[mcp_server.py]
         Tools["tools.py<br/>search_papers, get_paper<br/>search_authors, get_author_papers"]
     end
-    UI[Web UI] -->|/api/search| Pipeline
-    UI -->|/api/agent-search/stream| Agent
+    SPA -->|/api/search| Pipeline
+    SPA -->|"/api/agent-search/stream (SSE)"| Agent
+    SPA -->|"/api/saved, /api/collections,<br/>/api/history, /api/agent-runs"| Library
+    SPA -->|"/api/auth/*, /api/me"| Auth
     Host["MCP host<br/>(Claude Code / Desktop)"] -->|stdio or HTTP| MCP
     Pipeline --> Searcher
     Agent --> Tools
+    Pipeline -.->|"history (signed in)"| Library
+    Agent -.->|"answers (signed in)"| Library
+    Auth <--> IdP[("GitHub / Google OAuth")]
+    Auth --> PG[(PostgreSQL)]
+    Library --> PG
     MCP --> GH[github_tools.py]
     GH --> GitHub[(GitHub API)]
     MCP --> Tools
@@ -41,6 +52,10 @@ flowchart LR
 ```
 
 `tools.py` is the single implementation of the search tools. The agent calls it through function calling, and the MCP server exposes it to external hosts.
+
+Flask serves the React app (the build in `web/dist`) and the API from one origin. The app reads the agent's stream with a `fetch` POST rather than `EventSource`, so the request carries the same JSON body as `/api/agent-search`, errors before the stream starts come back as JSON with their status, and nothing reconnects on its own to start, and pay for, a second run.
+
+Accounts are optional: without `DATABASE_URL` and an OAuth app, the backend is a stateless search service and the web app keeps saved papers and recent searches in the browser. With them and a `SECRET_KEY`, `auth.py` signs people in with GitHub or Google, and `library.py` keeps each signed-in user's saved papers, collections, search history and agent answers in PostgreSQL ([Accounts](#accounts)).
 
 ## Quick Start
 
@@ -142,7 +157,7 @@ Sign-in is optional: searching, agent search and the paper pages work the same w
   With the `__Host-` prefix, browsers accept the cookie only from that exact host over https, so another host, such as another `*.sslip.io` name, can't set it. `SameSite=Lax` (not `Strict`) lets the cookie come back with the provider's redirect.
 - **Writes by a signed-in user** (`POST /api/auth/logout`, `DELETE /api/me` and the library's `POST`, `PUT`, `PATCH` and `DELETE` requests) need the `X-CSRF-Token` header with the `csrf_token` from `/api/me`, and are refused (`403`, `code: "csrf"`) when the browser's `Origin` isn't `PUBLIC_URL`'s.
 - **`DELETE /api/me`** deletes the account and everything stored for it. Signing out clears the session in that browser only; changing `SECRET_KEY` signs everyone out.
-- When sign-in fails, the browser returns to `/?auth_error=<reason>`: `expired` (no sign-in started from this browser, or it took over 10 minutes), `state` (the `state` didn't match, e.g. after starting a second sign-in in another tab), `denied` (cancelled at the provider), `provider` (the provider refused the code or the profile request, e.g. because the client secret is wrong; the server log has the provider's error code) or `unavailable` (sign-in is off, or the database is down). A callback URL that doesn't match the OAuth app's is reported by the provider itself, before it sends the browser back.
+- When sign-in fails, the browser returns to `/?auth_error=<reason>`: `expired` (no sign-in started from this browser, or it took over 10 minutes), `state` (the `state` didn't match, e.g. after starting a second sign-in in another tab), `denied` (cancelled at the provider), `provider` (the provider refused the code or the profile request, e.g. because the client secret is wrong; the server log has the provider's error code) or `unavailable` (sign-in is off, or the database is down). When the callback URL doesn't match the OAuth app's, Google shows an error page of its own; GitHub may show one too, or send the browser to the callback URL the app has on file instead ([Troubleshooting](#troubleshooting)).
 
 **Setting it up.** Sign-in needs the OAuth apps you create yourself at GitHub and Google; one provider is enough.
 
@@ -432,7 +447,7 @@ pytest                      # backend
 npm --prefix web test       # frontend (after npm --prefix web ci)
 ```
 
-The 605 backend tests run offline in about 3 seconds. Fake LLM, OpenAlex, reranker, pipeline searcher and OAuth clients stand in for the real services. The tests don't use the LLM or OpenAlex keys in `backend/.env`, and they point the LLM at a closed local port, so they never spend API credit. The 365 frontend tests (Vitest and React Testing Library) run in jsdom against a stubbed `fetch`, in about 7 seconds. The tests cover:
+The 605 backend tests run offline in about 3 seconds. Fake LLM, OpenAlex, reranker, pipeline searcher and OAuth clients stand in for the real services. The tests don't use the LLM or OpenAlex keys in `backend/.env`, and they point the LLM at a closed local port, so they never spend API credit. The 365 frontend tests (Vitest and React Testing Library) run in jsdom against a stubbed `fetch`, in about 6 seconds. The tests cover:
 
 - retrieval: semantic search, keyword query fusion, duplicate merging, filters, reranking, the citation prior, citation expansion, strategy defaults, OpenAlex budget errors and timeouts, OpenAlex request errors that never show the API key
 - the evaluation metrics
@@ -442,7 +457,7 @@ The 605 backend tests run offline in about 3 seconds. Fake LLM, OpenAlex, rerank
 - the library API: sign-in, CSRF and `Origin` checks on every endpoint, each user seeing only their own papers, collections, history and agent answers, saving twice, the saved-paper snapshot's field rules, the 2,000-paper and 100-collection caps, import counts and `saved_at`, collection names, membership, history pages, recording searches (only for signed-in users, with allowlisted filters, repeated pipeline searches updating their entry, and an unchanged answer when recording fails), and deleting an account with its library
 - the API routes: JSON `404` for GET requests to unknown `/api` paths, the `Allow` header on `405`, JSON `413` for bodies over 2 MB, `Cache-Control: no-store` on JSON API responses, a usage limit on every endpoint that spends API credit
 - serving the frontend: the HTML shell with its Content-Security-Policy for client-side routes and any other URL that resolves to `index.html`, long-lived caching of hashed assets, `404` for missing files, `301` redirects from the `.html` page URLs that keep the query string
-- the web app: formatting and citation export, URL parameters, browser storage, the API client, reading the agent's event stream (frames and characters split across chunks), the search form (including IME input), scroll restoration, the live agent timeline, and the home, results, paper and saved pages; with accounts: signing in and out, the pages a signed-out visitor sees, saving to the account (shown at once and undone when refused), a paper saved right after sign-in, importing papers saved in the browser in batches (only those the account then has leave the browser), collections and the collection picker, the search history, saved agent answers, an ended session, and a session renewed in another tab
+- the web app: formatting and citation export, URL parameters, browser storage, the API client, reading the agent's event stream (frames and characters split across chunks), the search form (including IME input), scroll restoration, the live agent timeline, and the home, results, paper and saved pages; with accounts: signing in and out, the pages a signed-out visitor sees, saving to the account (shown at once and undone when refused), a paper saved right after sign-in, importing papers saved in the browser in batches (only those the account then has leave the browser), collections and the collection picker, the search history, saved agent answers, an ended session, and signing in again in another tab
 - tool schemas and argument validation
 - the agent loop: `tool_call_id` pairing, parallel calls, invented IDs, forced final step, API errors
 - the agent's event stream: event order, events from parallel tool calls, an unchanged final result, a closing `result` or `error` event even when something fails, heartbeats, stopping when the client disconnects (whether or not a write has failed), the cap on agent searches running at once, saving a signed-in user's answer (and still delivering it when saving fails)
@@ -536,15 +551,23 @@ Without Docker, run the app under gunicorn bound to the loopback interface (`gun
 - **OpenAlex bills every search.** A pipeline search makes 2 requests (10 with `multi_query`); the free daily budget with an API key covers about 900 searches. Semantic search is also limited to 1 request per second. OpenAlex data has errors too: the LoRA paper is stored under the wrong title, and DDPM has another paper's abstract.
 - **Agent reasons are free text.** Paper IDs are grounded, but a reason can still contain small inaccuracies.
 - **Non-OpenAI providers.** The JSON-mode fallback is unit-tested but has not yet been run against a non-OpenAI provider.
+- **Usage limits and the agent cap belong to one process.** The usage counters and the cap of 6 agent searches at a time live in the memory of the server process (the image runs one gunicorn process with 16 threads), so they reset when it restarts, and several processes would each count on their own (they would need shared counters, e.g. in PostgreSQL). The per-client limits go by IP address, not by account, so signing in doesn't raise them.
+- **Sessions can't be ended one by one.** The session is a signed cookie that lasts 14 days from sign-in and isn't renewed, so active users sign in again every 14 days. Signing out clears it in that browser only; deleting the account ends every session of that account, and changing `SECRET_KEY` signs everyone out. Ending a single session elsewhere would need sessions stored on the server.
+- **GitHub and Google sign-ins are separate accounts.** The same person signing in with both gets two libraries. Linking them would need a table of sign-in identities per user.
+- **Only agent search streams its progress.** The steps a pipeline search shows while it runs advance on typical timings, not on events from the server. An agent search runs only while its page is open: leaving the page stops it, and there is no background run to come back to.
 
 ## Troubleshooting
 
 - **Server won't start on macOS.** Port 5000 is taken by AirPlay Receiver; the default is 5001.
+- **The page says "The frontend isn't built".** Build it with `npm --prefix web ci && npm --prefix web run build`, or use the Vite dev server at http://localhost:5173. If it is built, remove any `STATIC_FOLDER` line from `backend/.env`, which points Flask at another folder; the warning in the server log at startup names the folder it looked in.
 - **Searches fail with "rate-limited".** Add `OPENALEX_API_KEY` to `backend/.env`.
 - **"OpenAlex daily request budget exhausted".** The free daily budget is used up; the message says when it resets.
 - **The first start is slow.** The server loads the reranker at startup, and the first time it downloads the model (about 90 MB) from Hugging Face.
 - **Search returns 502.** The `message` field contains the LLM or OpenAlex error. Common causes are an invalid key (`invalid_api_key`) and exhausted credits (`insufficient_quota`).
 - **A reasoning model (o-series, gpt-5) errors on `temperature`.** Use a model that accepts it, e.g. `gpt-4o` or `gpt-4.1`.
+- **Agent steps appear all at once, when the answer arrives.** Something between the browser and Flask is buffering or compressing the event stream. Behind Nginx, use the `/api/agent-search/stream` location in `config/nginx.conf` (no buffering, no gzip); behind Caddy, keep the `@compressible` matcher in `deploy/Caddyfile`. To check, run the `curl -N` command under [Agent Search](#agent-search-function-calling) against the proxy's address instead of port 5001, with `-i --compressed` added so that it asks for compression as a browser does: the headers should show no `content-encoding`, and the events should arrive one by one, not all at the end. It runs one real agent search; [step 5 of the deployment guide](docs/deploy-ec2.md#5-check-it) has the same check for the production setup.
+- **Sign-in ends with "The provider didn't confirm your sign-in" (`auth_error=provider`).** GitHub or Google refused the code or the profile request, usually because the client secret doesn't belong to the client id; the server log has the provider's error code. If the provider shows an error page about the redirect URI instead, the OAuth app's callback URL isn't exactly `{PUBLIC_URL}/api/auth/<provider>/callback`. GitHub may not show one: it can send the browser to the callback URL it has on file instead, so a sign-in you didn't cancel ends at another address or with an error such as "Sign-in was cancelled"; check the same setting.
+- **Sign-in always ends with "Sign-in took too long or was started in another tab", or saving fails with "This request came from another site." (`403`, `code: "csrf"`).** The app is open at another address than `PUBLIC_URL`, e.g. `127.0.0.1` instead of `localhost`, or port 5001 while `PUBLIC_URL` is http://localhost:5173. A sign-in has to start on `PUBLIC_URL`'s host, and the session cookie is shared by every port of a host while signed-in writes must come from `PUBLIC_URL`'s origin. Open the app at `PUBLIC_URL`.
 - **The health check answers 503 with `checks.db.status: "error"`, or the app exits at startup with a database error.** The database at `DATABASE_URL` doesn't answer, or refuses the user or password; the server log has the reason. With Docker Compose, check `docker compose logs db`; a `POSTGRES_PASSWORD` changed after the `pgdata` volume was created doesn't change the database's password.
 
 ## Acknowledgments

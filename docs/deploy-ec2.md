@@ -10,8 +10,9 @@ This guide puts LitFinder on the public internet at the lowest cost: one small E
 Browser / MCP client
       │  HTTPS (443)
       ▼
-┌──────── EC2 t4g.small (Ubuntu 24.04, Arm, 2 GB RAM + 2 GB swap) ────────┐
-│  Caddy: HTTPS certificates, security headers                             │
+┌──────── EC2 t4g.small (Ubuntu 24.04, Arm, 2 GB RAM + 2 GB swap) ─────────┐
+│  Caddy: HTTPS certificates, security headers, compression                │
+│         (except /api/agent-search/stream, which passes event by event)   │
 │   ├─ /mcp*        → Bearer token check → mcp container :8000             │
 │   └─ everything else → web container :5001 (gunicorn + Flask + reranker) │
 │                        └─ db container (PostgreSQL 17, volume pgdata)    │
@@ -27,8 +28,8 @@ What the production setup adds (`deploy/`):
 | Piece | Purpose |
 |---|---|
 | Usage limits (`backend/usage_limits.py`) | Each costly endpoint has a per-client hourly limit and a site-wide daily limit; over either, the API answers HTTP 429 with `Retry-After` |
-| `deploy/Caddyfile` | HTTPS, HTTP→HTTPS redirect, security headers; `/mcp` requires `Authorization: Bearer <MCP_TOKEN>` |
-| `deploy/docker-compose.prod.yml` | Adds Caddy, removes the app's published ports, requires a database password, turns on the limits, trusts Caddy's `X-Forwarded-For`, disables cross-origin API calls, sets `PUBLIC_URL` to `https://SITE_ADDRESS` for sign-in, rotates logs |
+| `deploy/Caddyfile` | HTTPS, HTTP→HTTPS redirect, security headers, compression for everything except the agent's event stream (`/api/agent-search/stream`), which must reach the browser event by event; `/mcp` requires `Authorization: Bearer <MCP_TOKEN>` |
+| `deploy/docker-compose.prod.yml` | Adds Caddy (pinned to a minor version), removes the app's and the database's published ports, requires a database password, turns on the limits, trusts Caddy's `X-Forwarded-For`, disables cross-origin API calls, sets `PUBLIC_URL` to `https://SITE_ADDRESS` for sign-in, rotates logs |
 | `deploy/setup-server.sh` | One-time server setup: swap, Docker from Docker's apt repository, firewall, automatic security updates |
 | `deploy/deploy.sh` | Checks the config files, backs up the database, then builds and starts everything; also runs any other `docker compose` command with the right files |
 | `deploy/ci-deploy.sh` | Run by the CI/CD workflow over SSH: updates the server to a commit of `main` and runs `deploy.sh` |
@@ -44,6 +45,8 @@ Approximate on-demand prices in us-west-2 / us-east-1; check the AWS pricing pag
 | 20 GB gp3 disk | ~US$1.6 |
 | **Server total** | **~US$17.5** |
 | API usage, worst case with the default daily limits | OpenAI ≤ ~US$0.35/day plus paper analyses; OpenAlex ≤ ~US$0.9/day, inside its free US$1/day |
+
+PostgreSQL runs in its own container on the same instance and keeps its data on the same disk, so it adds nothing to the server total. To see how much memory each container uses, run `docker stats --no-stream` on the server.
 
 Ways to pay less:
 
@@ -127,7 +130,7 @@ Create the app configuration. Use a **separate OpenAI project and API key** for 
 cp backend/.env.example backend/.env && nano backend/.env && chmod 600 backend/.env
 ```
 
-At minimum set `OPENAI_API_KEY`, `OPENALEX_API_KEY` and `RESEARCHER_EMAIL`. `DEBUG`, `HOST` and `PORT` are overridden by Docker Compose.
+At minimum set `OPENAI_API_KEY`, `OPENALEX_API_KEY` and `RESEARCHER_EMAIL`. Docker Compose sets `DEBUG`, `HOST`, `PORT`, `STATIC_FOLDER`, `DATABASE_URL` and `PUBLIC_URL` itself, overriding `backend/.env`; delete any `STATIC_FOLDER` line there, since the frontend is built into the image.
 
 Create the deployment configuration: the site address, the MCP token and the database password. Generate the token and the password:
 
@@ -186,6 +189,13 @@ curl https://YOUR_ADDRESS/api/health_check
 curl https://YOUR_ADDRESS/api/me
 ```
 
+- Optionally, check that the agent's steps stream through Caddy. This runs one real agent search, so it spends API credit and counts toward `LIMIT_AGENT`. `--compressed` asks for compression the way a browser does; the response headers (`-i`) should show a `text/event-stream` content type and no `content-encoding`, and the events should appear one by one over several seconds, not all at the end:
+
+```bash
+curl -N -i --compressed -X POST https://YOUR_ADDRESS/api/agent-search/stream -H 'Content-Type: application/json' \
+  -d '{"query": "graph neural networks for drug discovery", "options": {"max_steps": 2}}'
+```
+
 - Without the token, `/mcp` answers 401:
 
 ```bash
@@ -208,9 +218,9 @@ claude mcp add --transport http litfinder-cloud https://YOUR_ADDRESS/mcp --heade
 | Restart after a reboot | Automatic: Docker starts at boot and the containers use `restart: unless-stopped` |
 | Change the limits | Edit `LIMIT_*` in `backend/.env`, then `deploy/deploy.sh` |
 | Back up the database | Automatic: `deploy/deploy.sh` saves a `pg_dump` to `~/litfinder-backups` before every update and keeps the newest 7. They are on the instance's own disk, so also schedule EBS snapshots (EC2 → Lifecycle Manager) |
-| Restore a backup | `deploy/deploy.sh exec -T db pg_restore -U litfinder -d litfinder --clean --if-exists < ~/litfinder-backups/FILE.dump` |
+| Restore a backup | `deploy/deploy.sh exec -T db pg_restore -U litfinder -d litfinder --clean --if-exists < ~/litfinder-backups/FILE.dump`. With sign-in on, then sign everyone out: change `SECRET_KEY` in `backend/.env` and run `deploy/deploy.sh`. The restore sets the counter for user ids back to where it was at the backup, so a new account could get the id of an account created after the backup while that account's session cookie is still valid |
 | Query the database | `deploy/deploy.sh exec db psql -U litfinder litfinder` (runs inside the container); its logs: `deploy/deploy.sh logs db` |
-| Roll back to an older commit | `git checkout COMMIT && deploy/deploy.sh`. If the newer version added a migration, the older one won't start on its schema: first undo it with the newer code, `deploy/deploy.sh exec web alembic -c backend/alembic.ini downgrade REVISION` (this deletes what the migration added), or restore the backup taken before the update |
+| Roll back to an older commit | `git checkout COMMIT && deploy/deploy.sh`. If the newer version added a migration, the older one won't start on its schema: first undo it with the newer code, `deploy/deploy.sh exec web alembic -c backend/alembic.ini downgrade REVISION` (this deletes what the migration added), or restore the backup taken before the update (then sign everyone out, as after any restore) |
 | Pause to save money | EC2 → Instances → Stop; Start it again later (the Elastic IP stays) |
 | Watch spending | AWS Budgets emails, the OpenAI usage page, and `usage` in `/api/health_check` |
 
@@ -220,6 +230,8 @@ claude mcp add --transport http litfinder-cloud https://YOUR_ADDRESS/mcp --heade
 - `backend/.env` and `deploy/.env` are ignored by git; never commit them. Rotate the API keys if you think they leaked.
 - The firewall (ufw) allows only SSH, HTTP and HTTPS. Docker-published ports bypass ufw, which is why the production compose file publishes only Caddy's. The database publishes no port at all.
 - Sign-in is optional. With it, sign-in uses OAuth with PKCE, the session cookie is `__Host-` prefixed, Secure, HttpOnly and SameSite=Lax, signed-in writes need a CSRF token and this site's `Origin`, and neither email addresses nor provider tokens are stored. The usage limits apply to everyone, signed in or not: they cap what anyone can spend, but anyone can use the demo up to them.
+- A session lasts 14 days from sign-in. Signing out ends it in that browser only; to sign everyone out, for example after restoring a backup, change `SECRET_KEY` in `backend/.env` and run `deploy/deploy.sh`.
+- The backups in `~/litfinder-backups` hold the signed-in users' saved papers and searches, so keep them as private as `backend/.env`.
 
 ## 7. Automatic deployment (CI/CD)
 
@@ -227,9 +239,10 @@ claude mcp add --transport http litfinder-cloud https://YOUR_ADDRESS/mcp --heade
 
 | Job | What it does |
 |---|---|
-| `test` | Checks the database migrations against the models, then runs the offline test suite on PostgreSQL |
-| `docker` | Builds the production image and checks that the app starts in it, without a database and with one, and that sign-in with a placeholder GitHub app starts with `state` and PKCE |
-| `deploy` | On `main` only, after the other two pass: connects to the server over SSH, which fast-forwards to the commit and runs `deploy/deploy.sh`; then checks `/api/health_check` on the live site |
+| `test` | Checks the database migrations against the models, then runs the offline backend tests on PostgreSQL |
+| `frontend` | Typechecks, lints, tests and builds the React app in `web/` |
+| `docker` | Builds the production image and runs `deploy/smoke-test.sh` on it, with a stub LLM so nothing reaches a paid API: the app serves the frontend and the API; the agent's event stream passes through `deploy/Caddyfile` uncompressed and one event at a time, while the frontend's script comes back compressed; the agent starts no LLM call after the client disconnects; the app migrates a PostgreSQL database when it starts; and sign-in with a placeholder GitHub app starts with `state` and PKCE, without contacting GitHub |
+| `deploy` | On `main` only, after the other three pass: connects to the server over SSH, which fast-forwards to the commit and runs `deploy/deploy.sh`; then checks `/api/health_check` on the live site |
 
 So merging a pull request updates the site, and a commit that fails the tests or doesn't build is never deployed. The `deploy` job is skipped until you turn it on:
 
@@ -269,6 +282,8 @@ To pause automatic deployment, run `gh variable set DEPLOY_ENABLED --body false`
 | `deploy/deploy.sh` says `POSTGRES_PASSWORD in deploy/.env must be 24+ letters and digits` | Add one before the database is first created: `echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)" >> deploy/.env` |
 | `deploy/deploy.sh` says `SITE_ADDRESS in deploy/.env must be a single address such as litfinder.example.com when sign-in is enabled` | With sign-in on, the app's `PUBLIC_URL` is `https://SITE_ADDRESS`, so set `SITE_ADDRESS` to the bare address, e.g. `litfinder.example.com` or `3-14-15-92.sslip.io`, without `https://`, a path or a second name |
 | `deploy/deploy.sh` says `SECRET_KEY in backend/.env must be at least 32 characters when sign-in is enabled` | An OAuth app is set in `backend/.env`: add one with `echo "SECRET_KEY=$(openssl rand -hex 32)" >> backend/.env`, or remove the OAuth lines |
-| Sign-in returns to the site with `?auth_error=provider` | GitHub or Google refused the code, usually because the client secret is wrong; `deploy/deploy.sh logs web` has the provider's error code |
+| Sign-in ends with "The provider didn't confirm your sign-in" (`?auth_error=provider`) | GitHub or Google refused the code, usually because the client secret is wrong; `deploy/deploy.sh logs web` has the provider's error code |
+| GitHub or Google shows an error about the redirect URI instead of its sign-in page, or a sign-in you didn't cancel ends at another address or with "Sign-in was cancelled" | The OAuth app's callback URL isn't exactly `https://YOUR_ADDRESS/api/auth/github/callback` (or `google`). GitHub may send the browser to the callback URL it has on file instead of showing an error |
+| Agent steps appear all at once, when the answer arrives | Something buffers or compresses the event stream: a proxy or CDN in front of the site, or a `deploy/Caddyfile` without its `@compressible` matcher. The `curl -N` check in [step 5](#5-check-it) shows whether events arrive one by one |
 | The health check answers 503 with `"db": {"status": "error"}` | The database container is down or rejects the app's password: `deploy/deploy.sh ps` and `deploy/deploy.sh logs db` |
 | "The public demo has used today's ..." | The daily limit was reached; it resets at 00:00 UTC, or raise `LIMIT_*` |

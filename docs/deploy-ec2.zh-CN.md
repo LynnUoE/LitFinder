@@ -10,12 +10,13 @@
 浏览器 / MCP 客户端
       │  HTTPS (443)
       ▼
-┌──────── EC2 t4g.small（Ubuntu 24.04，ARM，2 GB 内存 + 2 GB swap）────────┐
-│  Caddy：HTTPS 证书、安全响应头                                            │
-│   ├─ /mcp*   → 校验 Bearer token → mcp 容器 :8000                         │
-│   └─ 其他路径 → web 容器 :5001（gunicorn + Flask + 重排模型）               │
-│                 └─ db 容器（PostgreSQL 17，数据卷 pgdata）                 │
-│  backend/.env 和 deploy/.env：密钥和配置，只有你自己可读                     │
+┌──────── EC2 t4g.small（Ubuntu 24.04，ARM，2 GB 内存 + 2 GB swap） ───────┐
+│  Caddy：HTTPS 证书、安全响应头、压缩                                     │
+│         （/api/agent-search/stream 除外，事件逐个送达）                  │
+│   ├─ /mcp*   → 校验 Bearer token → mcp 容器 :8000                        │
+│   └─ 其他路径 → web 容器 :5001（gunicorn + Flask + 重排模型）            │
+│                 └─ db 容器（PostgreSQL 17，数据卷 pgdata）               │
+│  backend/.env 和 deploy/.env：密钥和配置，只有你自己可读                 │
 └──────────────────────────────────────────────────────────────────────────┘
 安全组：80/443 对所有人开放；22 (SSH) 只对你的 IP 开放。
 应用和 MCP server 都不对外暴露端口，只能经过 Caddy 访问。
@@ -27,8 +28,8 @@
 | 组成部分 | 作用 |
 |---|---|
 | 用量限制（`backend/usage_limits.py`） | 每个会产生费用的接口都有"每个访客每小时"和"全站每天"两级上限；超过任意一个，接口返回 HTTP 429，并带上 `Retry-After` |
-| `deploy/Caddyfile` | HTTPS、HTTP 自动跳转 HTTPS、安全响应头；`/mcp` 要求 `Authorization: Bearer <MCP_TOKEN>` |
-| `deploy/docker-compose.prod.yml` | 加入 Caddy；取消应用对外暴露的端口；要求设置数据库密码；开启用量限制；信任 Caddy 传来的 `X-Forwarded-For`；禁止跨域调用 API；为登录把 `PUBLIC_URL` 设为 `https://SITE_ADDRESS`；日志轮转 |
+| `deploy/Caddyfile` | HTTPS、HTTP 自动跳转 HTTPS、安全响应头；压缩除 Agent 事件流（`/api/agent-search/stream`）以外的所有响应，事件流必须逐个事件送到浏览器；`/mcp` 要求 `Authorization: Bearer <MCP_TOKEN>` |
+| `deploy/docker-compose.prod.yml` | 加入 Caddy（固定到一个次版本）；取消应用和数据库对外暴露的端口；要求设置数据库密码；开启用量限制；信任 Caddy 传来的 `X-Forwarded-For`；禁止跨域调用 API；为登录把 `PUBLIC_URL` 设为 `https://SITE_ADDRESS`；日志轮转 |
 | `deploy/setup-server.sh` | 服务器一次性初始化：swap、从 Docker 官方 apt 源安装 Docker、防火墙、自动安全更新 |
 | `deploy/deploy.sh` | 先检查配置文件、备份数据库，再构建并启动所有服务；也可以带上正确的配置文件执行任意 `docker compose` 命令 |
 | `deploy/ci-deploy.sh` | 由 CI/CD workflow 通过 SSH 调用：把服务器更新到 `main` 上的某个提交，再执行 `deploy.sh` |
@@ -44,6 +45,8 @@
 | 20 GB gp3 硬盘 | 约 1.6 美元 |
 | **服务器合计** | **约 17.5 美元** |
 | API 费用（默认每日上限下的最坏情况） | OpenAI 每天不超过约 0.35 美元，另加论文分析；OpenAlex 每天不超过约 0.9 美元，在每天 1 美元的免费额度内 |
+
+PostgreSQL 在同一台服务器上以单独的容器运行，数据也存在同一块磁盘上，所以服务器合计不变。要查看每个容器占用多少内存，在服务器上运行 `docker stats --no-stream`。
 
 省钱的办法：
 
@@ -127,7 +130,7 @@ sudo bash deploy/setup-server.sh
 cp backend/.env.example backend/.env && nano backend/.env && chmod 600 backend/.env
 ```
 
-至少要填 `OPENAI_API_KEY`、`OPENALEX_API_KEY` 和 `RESEARCHER_EMAIL`。`DEBUG`、`HOST`、`PORT` 会被 Docker Compose 覆盖。
+至少要填 `OPENAI_API_KEY`、`OPENALEX_API_KEY` 和 `RESEARCHER_EMAIL`。`DEBUG`、`HOST`、`PORT`、`STATIC_FOLDER`、`DATABASE_URL` 和 `PUBLIC_URL` 由 Docker Compose 设置，会覆盖 `backend/.env` 里的值；前端已经构建在镜像里，所以删掉 `backend/.env` 里的 `STATIC_FOLDER` 行（如果有）。
 
 创建部署配置：访问地址、MCP token 和数据库密码。先生成 token 和密码：
 
@@ -186,6 +189,13 @@ curl https://你的地址/api/health_check
 curl https://你的地址/api/me
 ```
 
+- 可选：检查 Agent 的步骤能否经过 Caddy 逐步推送。这会真正运行一次 Agent 检索，所以会花费 API 额度，也计入 `LIMIT_AGENT`。`--compressed` 像浏览器一样请求压缩；响应头（`-i`）里的 content type 应为 `text/event-stream`，并且没有 `content-encoding`；事件应该陆续逐个出现，前后持续若干秒，而不是在最后一起出现：
+
+```bash
+curl -N -i --compressed -X POST https://你的地址/api/agent-search/stream -H 'Content-Type: application/json' \
+  -d '{"query": "graph neural networks for drug discovery", "options": {"max_steps": 2}}'
+```
+
 - 不带 token 访问 `/mcp` 应该返回 401：
 
 ```bash
@@ -208,9 +218,9 @@ claude mcp add --transport http litfinder-cloud https://你的地址/mcp --heade
 | 重启后自动恢复 | 自动：Docker 开机自启，容器设置了 `restart: unless-stopped` |
 | 调整上限 | 修改 `backend/.env` 里的 `LIMIT_*`，再运行 `deploy/deploy.sh` |
 | 备份数据库 | 自动：`deploy/deploy.sh` 每次更新前都会把 `pg_dump` 备份存到 `~/litfinder-backups`，保留最新的 7 份。备份和数据在同一块磁盘上，所以还应定期做 EBS 快照（EC2 → Lifecycle Manager） |
-| 恢复备份 | `deploy/deploy.sh exec -T db pg_restore -U litfinder -d litfinder --clean --if-exists < ~/litfinder-backups/文件名.dump` |
+| 恢复备份 | `deploy/deploy.sh exec -T db pg_restore -U litfinder -d litfinder --clean --if-exists < ~/litfinder-backups/文件名.dump`。开启了登录时，恢复之后要让所有人退出登录：修改 `backend/.env` 里的 `SECRET_KEY`，再运行 `deploy/deploy.sh`。恢复会把用户 id 的计数退回到备份时的位置，新注册的账号可能拿到备份之后创建的某个账号的 id，而那个账号的会话 cookie 仍然有效 |
 | 查询数据库 | `deploy/deploy.sh exec db psql -U litfinder litfinder`（在容器内运行）；数据库日志：`deploy/deploy.sh logs db` |
-| 回退到旧的提交 | `git checkout 提交 && deploy/deploy.sh`。如果新版本加了迁移，旧版本无法在新的表结构上启动：先用新版本的代码撤销迁移，`deploy/deploy.sh exec web alembic -c backend/alembic.ini downgrade 版本号`（会删除该迁移新增的内容），或者恢复更新前的备份 |
+| 回退到旧的提交 | `git checkout 提交 && deploy/deploy.sh`。如果新版本加了迁移，旧版本无法在新的表结构上启动：先用新版本的代码撤销迁移，`deploy/deploy.sh exec web alembic -c backend/alembic.ini downgrade 版本号`（会删除该迁移新增的内容），或者恢复更新前的备份（恢复后同样要让所有人退出登录） |
 | 暂停省钱 | EC2 → Instances → Stop；需要时再 Start（Elastic IP 不变） |
 | 费用监控 | AWS Budgets 邮件、OpenAI 用量页面、`/api/health_check` 里的 `usage` |
 
@@ -220,6 +230,8 @@ claude mcp add --transport http litfinder-cloud https://你的地址/mcp --heade
 - `backend/.env` 和 `deploy/.env` 已被 git 忽略，永远不要提交。怀疑泄露时立即更换 API key。
 - 防火墙（ufw）只放行 SSH、HTTP、HTTPS。Docker 对外发布的端口会绕过 ufw，所以生产配置只发布 Caddy 的端口。数据库完全不发布端口。
 - 登录是可选的。开启后，登录使用带 PKCE 的 OAuth，会话 cookie 带 `__Host-` 前缀并设置 Secure、HttpOnly 和 SameSite=Lax，登录用户的写操作需要 CSRF token 且必须来自本站的 `Origin`，邮箱和服务商的 token 都不会保存。用量上限对所有人生效，无论是否登录：它封顶了任何人能花掉的钱，但在上限之内，任何人都可以使用这个演示。
+- 会话自登录起 14 天有效。退出登录只结束当前浏览器里的会话；要让所有人退出登录（例如恢复备份之后），修改 `backend/.env` 里的 `SECRET_KEY`，再运行 `deploy/deploy.sh`。
+- `~/litfinder-backups` 里的备份包含登录用户收藏的论文和检索记录，要像 `backend/.env` 一样妥善保管。
 
 ## 7. 自动部署（CI/CD）
 
@@ -227,9 +239,10 @@ claude mcp add --transport http litfinder-cloud https://你的地址/mcp --heade
 
 | Job | 作用 |
 |---|---|
-| `test` | 检查数据库迁移与模型是否一致，然后在 PostgreSQL 上运行离线测试 |
-| `docker` | 构建生产镜像，并检查应用在没有数据库和有数据库时都能在镜像里启动，以及使用占位的 GitHub 应用时能带着 `state` 和 PKCE 发起登录 |
-| `deploy` | 只在 `main` 上、前两个 job 通过后运行：通过 SSH 连接服务器，服务器快进到这个提交并执行 `deploy/deploy.sh`；然后检查线上站点的 `/api/health_check` |
+| `test` | 检查数据库迁移与模型是否一致，然后在 PostgreSQL 上运行离线的后端测试 |
+| `frontend` | 对 `web/` 中的 React 应用做类型检查、lint、测试和构建 |
+| `docker` | 构建生产镜像并对它运行 `deploy/smoke-test.sh`，其中的 LLM 是一个桩服务，不会访问付费 API：检查应用能提供前端页面和 API；Agent 事件流经过 `deploy/Caddyfile` 时不被压缩、逐个事件到达，而前端脚本会被压缩；客户端断开后 Agent 不再开始新的 LLM 调用；应用启动时会迁移 PostgreSQL 数据库；使用占位的 GitHub 应用时能带着 `state` 和 PKCE 发起登录，且不会连接 GitHub |
+| `deploy` | 只在 `main` 上、前三个 job 通过后运行：通过 SSH 连接服务器，服务器快进到这个提交并执行 `deploy/deploy.sh`；然后检查线上站点的 `/api/health_check` |
 
 也就是说，合并一个 pull request 就会更新线上站点，而测试不通过或镜像构建失败的提交不会被部署。`deploy` 默认跳过，按下面的步骤开启：
 
@@ -269,6 +282,8 @@ ssh -i ~/.ssh/litfinder.pem ubuntu@YOUR_ADDRESS 'rm ~/.ssh/github_actions'   # �
 | `deploy/deploy.sh` 提示 `POSTGRES_PASSWORD in deploy/.env must be 24+ letters and digits` | 在第一次创建数据库之前补上：`echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)" >> deploy/.env` |
 | `deploy/deploy.sh` 提示 `SITE_ADDRESS in deploy/.env must be a single address such as litfinder.example.com when sign-in is enabled` | 开启登录后，应用的 `PUBLIC_URL` 就是 `https://SITE_ADDRESS`，所以要把 `SITE_ADDRESS` 设成单纯的地址，例如 `litfinder.example.com` 或 `3-14-15-92.sslip.io`，不要带 `https://`、路径或第二个域名 |
 | `deploy/deploy.sh` 提示 `SECRET_KEY in backend/.env must be at least 32 characters when sign-in is enabled` | `backend/.env` 里配置了 OAuth 应用：用 `echo "SECRET_KEY=$(openssl rand -hex 32)" >> backend/.env` 加上，或删掉 OAuth 相关的行 |
-| 登录后回到站点时带着 `?auth_error=provider` | GitHub 或 Google 拒绝了授权码，通常是 client secret 不对；`deploy/deploy.sh logs web` 里有服务商返回的错误码 |
+| 登录后提示 "The provider didn't confirm your sign-in"（`?auth_error=provider`） | GitHub 或 Google 拒绝了授权码，通常是 client secret 不对；`deploy/deploy.sh logs web` 里有服务商返回的错误码 |
+| GitHub 或 Google 没有显示登录页面，而是显示关于重定向 URI 的错误；或者你并没有取消的登录停在了另一个地址上，或提示 "Sign-in was cancelled" | OAuth 应用登记的回调地址不完全等于 `https://你的地址/api/auth/github/callback`（或 `google`）。GitHub 可能不显示错误，而是把浏览器送到它登记的回调地址 |
+| Agent 的步骤在答案到达时才一起出现 | 有东西在缓冲或压缩事件流：站点前面的代理或 CDN，或者 `deploy/Caddyfile` 缺少 `@compressible` matcher。用[第 5 步](#5-检查)里的 `curl -N` 可以检查事件是否逐个到达 |
 | 健康检查返回 503 且 `"db": {"status": "error"}` | 数据库容器没在运行，或拒绝了应用的密码：`deploy/deploy.sh ps` 和 `deploy/deploy.sh logs db` |
 | 提示 "The public demo has used today's ..." | 达到了每日上限，UTC 零点重置，或调高 `LIMIT_*` |
