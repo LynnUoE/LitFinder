@@ -166,7 +166,9 @@ def test_invalid_requests_are_json_400s(client, path, payload, message):
 def test_a_query_of_1000_characters_is_accepted(client, use_agent, slots, path):
     llm = use_agent(FakeLLM([answer(["W1"])]))
     query = "gnn " * 250
-    assert client.post(path, json={"query": query}).status_code == 200
+    response = client.post(path, json={"query": query})
+    assert response.status_code == 200
+    response.get_data()  # The stream's agent runs on a worker thread: read to the end so it has finished
     assert llm.requests[0]["messages"][-1] == {"role": "user", "content": query}
 
 
