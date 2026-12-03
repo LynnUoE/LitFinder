@@ -875,10 +875,11 @@ def agent_search_stream():
         return error
     try:
         agent = get_research_agent()  # Before taking a slot, so a failure here can't leak one
-        # The worker thread can't read the session, so it gets the signed-in user's id (from the
-        # signed cookie alone, without a query) and the database now
-        user_id = auth.session_user_id()
-        database = auth.accounts().db if user_id is not None else None
+        # The worker thread can't read the session, so it gets the session's account (from the
+        # signed cookie alone, without a query; record_agent_run checks it against the database)
+        # and the database now
+        account = auth.session_account()
+        database = auth.accounts().db if account is not None else None
     except Exception:
         count_result(False, time.time() - start_time)
         raise  # The generic JSON 500
@@ -911,7 +912,7 @@ def agent_search_stream():
             if result['status'] == 'success' and database is not None:
                 # Saved before the result event goes out, so the client can use its run_id at once.
                 # A failure is logged and gives run_id None: the answer is delivered either way.
-                run_id = library.record_agent_run(database, user_id, query, result)
+                run_id = library.record_agent_run(database, account, query, result)
             result['run_id'] = run_id
             count_result(result['status'] == 'success', result['response_time'])
             events.put(('result', result))

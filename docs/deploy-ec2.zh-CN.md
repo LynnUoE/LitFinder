@@ -218,9 +218,9 @@ claude mcp add --transport http litfinder-cloud https://你的地址/mcp --heade
 | 重启后自动恢复 | 自动：Docker 开机自启，容器设置了 `restart: unless-stopped` |
 | 调整上限 | 修改 `backend/.env` 里的 `LIMIT_*`，再运行 `deploy/deploy.sh` |
 | 备份数据库 | 自动：`deploy/deploy.sh` 每次更新前都会把 `pg_dump` 备份存到 `~/litfinder-backups`，保留最新的 7 份。备份和数据在同一块磁盘上，所以还应定期做 EBS 快照（EC2 → Lifecycle Manager） |
-| 恢复备份 | `deploy/deploy.sh exec -T db pg_restore -U litfinder -d litfinder --clean --if-exists < ~/litfinder-backups/文件名.dump`。开启了登录时，恢复之后要让所有人退出登录：修改 `backend/.env` 里的 `SECRET_KEY`，再运行 `deploy/deploy.sh`。恢复会把用户 id 的计数退回到备份时的位置，新注册的账号可能拿到备份之后创建的某个账号的 id，而那个账号的会话 cookie 仍然有效 |
+| 恢复备份 | `deploy/deploy.sh exec -T db pg_restore -U litfinder -d litfinder --clean --if-exists < ~/litfinder-backups/文件名.dump`。账号及其保存的内容会回到备份时的状态。备份时已有的账号，会话照常有效；备份之后创建的账号，会话随之结束；再次登录时，如果备份里有这个人的账号，就回到该账号备份时的状态，否则得到一个新的空账号 |
 | 查询数据库 | `deploy/deploy.sh exec db psql -U litfinder litfinder`（在容器内运行）；数据库日志：`deploy/deploy.sh logs db` |
-| 回退到旧的提交 | `git checkout 提交 && deploy/deploy.sh`。如果新版本加了迁移，旧版本无法在新的表结构上启动：先用新版本的代码撤销迁移，`deploy/deploy.sh exec web alembic -c backend/alembic.ini downgrade 版本号`（会删除该迁移新增的内容），或者恢复更新前的备份（恢复后同样要让所有人退出登录） |
+| 回退到旧的提交 | `git checkout 提交 && deploy/deploy.sh`。如果新版本加了迁移，旧版本无法在新的表结构上启动：先用新版本的代码撤销迁移，`deploy/deploy.sh exec web alembic -c backend/alembic.ini downgrade 版本号`（会删除该迁移新增的内容），或者恢复更新前的备份 |
 | 暂停省钱 | EC2 → Instances → Stop；需要时再 Start（Elastic IP 不变） |
 | 费用监控 | AWS Budgets 邮件、OpenAI 用量页面、`/api/health_check` 里的 `usage` |
 
@@ -230,7 +230,7 @@ claude mcp add --transport http litfinder-cloud https://你的地址/mcp --heade
 - `backend/.env` 和 `deploy/.env` 已被 git 忽略，永远不要提交。怀疑泄露时立即更换 API key。
 - 防火墙（ufw）只放行 SSH、HTTP、HTTPS。Docker 对外发布的端口会绕过 ufw，所以生产配置只发布 Caddy 的端口。数据库完全不发布端口。
 - 登录是可选的。开启后，登录使用带 PKCE 的 OAuth，会话 cookie 带 `__Host-` 前缀并设置 Secure、HttpOnly 和 SameSite=Lax，登录用户的写操作需要 CSRF token 且必须来自本站的 `Origin`，邮箱和服务商的 token 都不会保存。用量上限对所有人生效，无论是否登录：它封顶了任何人能花掉的钱，但在上限之内，任何人都可以使用这个演示。
-- 会话自登录起 14 天有效。退出登录只结束当前浏览器里的会话；要让所有人退出登录（例如恢复备份之后），修改 `backend/.env` 里的 `SECRET_KEY`，再运行 `deploy/deploy.sh`。
+- 会话自登录起 14 天有效，并且只会登录创建它的那个账号，恢复备份之后也是如此。退出登录只结束当前浏览器里的会话；要让所有人退出登录，修改 `backend/.env` 里的 `SECRET_KEY`，再运行 `deploy/deploy.sh`。
 - `~/litfinder-backups` 里的备份包含登录用户收藏的论文和检索记录，要像 `backend/.env` 一样妥善保管。
 
 ## 7. 自动部署（CI/CD）

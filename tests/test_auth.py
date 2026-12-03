@@ -19,7 +19,8 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 import api_server
 import auth
 import oauth
-from conftest import CSRF, GITHUB_USER_URL, GOOGLE_USER_URL, FakeOAuthHTTP, sign_in
+from conftest import (CSRF, GITHUB_USER_URL, GOOGLE_USER_URL, FakeOAuthHTTP, give_id_to_another_account, sign_in,
+                      start_session)
 from models import AgentRun, Collection, CollectionPaper, SavedPaper, SearchHistory, User
 
 PUBLIC_URL = "http://localhost:5001"
@@ -98,6 +99,8 @@ def test_callback_signs_in_and_returns_to_next(client, accounts, database, provi
     assert user.avatar_url.startswith("https://")
     with client.session_transaction() as session:
         assert session["uid"] == user.id and "oauth" not in session and session.permanent
+        # The identity is kept as a keyed hash, never as the provider's id itself
+        assert session["ident"] == auth.identity_hash("t" * 40, provider, "1") != "1"
         csrf = session["csrf"]
     me = client.get("/api/me").get_json()
     assert me["user"]["id"] == user.id and me["user"]["provider"] == provider
@@ -477,9 +480,7 @@ def test_a_deleted_accounts_id_is_never_given_to_a_new_user(client, accounts, da
     user_id = sign_in(client, database)
     # Another browser that is still signed in to the same account
     elsewhere = api_server.app.test_client()
-    with elsewhere.session_transaction() as session:
-        session["uid"] = user_id
-        session["csrf"] = "csrf-test"
+    start_session(elsewhere, user_id)
     assert client.delete("/api/me", headers=CSRF).status_code == 200
 
     newcomer = sign_in(api_server.app.test_client(), database, name="Grace", subject="2")
@@ -487,6 +488,75 @@ def test_a_deleted_accounts_id_is_never_given_to_a_new_user(client, accounts, da
     # The old cookie names an account that is gone, not the newcomer's
     assert elsewhere.get("/api/me").get_json()["user"] is None
     assert elsewhere.get("/api/saved").status_code == 401
+
+
+# -- a session signs in only the account it was made for -------------------------------------
+
+def with_cookie(value):
+    """A new browser holding this session cookie"""
+    browser = api_server.app.test_client()
+    browser.set_cookie("litfinder_session", value)
+    return browser
+
+
+def test_a_session_never_signs_in_another_account_given_its_id(client, accounts, database):
+    user_id = sign_in(client, database)
+    stale = client.get_cookie("litfinder_session").value
+    # The database is restored from a backup taken before this account was created, and the next
+    # sign-up, Grace, gets its id
+    give_id_to_another_account(database, user_id)
+    newcomer = api_server.app.test_client()
+    start_session(newcomer, user_id, "github", "2")
+    seed_library(database, user_id)  # Grace's
+    with database.session() as session:
+        run_id = session.scalar(select(AgentRun.id))
+    before = count_rows(database)
+
+    response = with_cookie(stale).get("/api/me")
+    assert response.get_json()["user"] is None and response.get_json()["csrf_token"] is None
+    assert "litfinder_session=;" in response.headers["Set-Cookie"]  # The cookie is removed
+    for method, path in (("GET", "/api/saved"), ("GET", "/api/collections"), ("GET", "/api/history"),
+                         ("GET", f"/api/agent-runs/{run_id}"), ("POST", "/api/saved"), ("POST", "/api/collections"),
+                         ("DELETE", "/api/saved"), ("DELETE", "/api/history"), ("DELETE", "/api/me")):
+        # The old cookie still carries its CSRF token, so a write gets past the CSRF check
+        response = with_cookie(stale).open(path, method=method, headers=CSRF,
+                                           json={"paper": {"id": "W9"}, "name": "Mine"})
+        assert response.status_code == 401, (method, path)
+        assert response.get_json()["code"] == "unauthenticated"
+    response = with_cookie(stale).post("/api/auth/logout", headers=CSRF)
+    assert response.status_code == 200 and "litfinder_session=;" in response.headers["Set-Cookie"]
+    assert count_rows(database) == before
+
+    # Grace's own session works
+    me = newcomer.get("/api/me").get_json()
+    assert (me["user"]["id"], me["user"]["name"]) == (user_id, "Grace")
+    assert [paper["paper_id"] for paper in newcomer.get("/api/saved").get_json()["papers"]] == ["W1"]
+    assert newcomer.post("/api/collections", json={"name": "Mine"}, headers=CSRF).status_code == 201
+
+
+@pytest.mark.parametrize("ident", ["missing", "another account", "the other provider", "another key", "garbage",
+                                   "empty", "not text"])
+def test_a_session_without_its_accounts_identity_signs_in_nobody(client, accounts, database, ident):
+    user_id = sign_in(client, database)  # GitHub account 1
+    with client.session_transaction() as session:
+        if ident == "missing":  # The user's id alone
+            del session["ident"]
+        else:
+            session["ident"] = {"another account": auth.identity_hash("t" * 40, "github", "2"),
+                                "the other provider": auth.identity_hash("t" * 40, "google", "1"),
+                                "another key": auth.identity_hash("k" * 40, "github", "1"),
+                                "garbage": "0" * 32, "empty": "", "not text": 1}[ident]
+    stale = client.get_cookie("litfinder_session").value
+
+    assert with_cookie(stale).get("/api/saved").status_code == 401
+    assert with_cookie(stale).post("/api/saved", json={"paper": {"id": "W1"}}, headers=CSRF).status_code == 401
+    response = client.get("/api/me")
+    assert response.get_json()["user"] is None
+    assert "litfinder_session=;" in response.headers["Set-Cookie"]
+    assert signed_in_user_id(client) is None
+    assert count_rows(database)["saved_papers"] == 0
+    with database.session() as session:
+        assert session.get(User, user_id) is not None
 
 
 # -- the session cookie ------------------------------------------------------------------

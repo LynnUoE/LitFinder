@@ -5,22 +5,24 @@ Sign-in is optional. It is on when the app has a database (DATABASE_URL), at lea
 app (a GITHUB_OAUTH_* or GOOGLE_OAUTH_* pair) and a SECRET_KEY; otherwise /api/me says
 accounts_enabled: false and everything else works without an account.
 
-The session is Flask's signed cookie: it holds the user's id and a CSRF token, and during a
-sign-in the flow's state, PKCE verifier and where to go afterwards. There is no session table,
-and visitors who never start a sign-in get no cookie. Writes by a signed-in user need the CSRF
-token (X-CSRF-Token, from /api/me) and, when the browser sends one, an Origin equal to
-PUBLIC_URL's.
+The session is Flask's signed cookie: it holds the user's id with a keyed hash of the identity
+they signed in with (so it signs in only that account, whatever happens to ids), a CSRF token,
+and during a sign-in the flow's state, PKCE verifier and where to go afterwards. There is no
+session table, and visitors who never start a sign-in get no cookie. Writes by a signed-in user
+need the CSRF token (X-CSRF-Token, from /api/me) and, when the browser sends one, an Origin equal
+to PUBLIC_URL's.
 
 This module never imports api_server: the app puts an AccountsState in
 app.extensions["litfinder_accounts"], and the views read it from there.
 """
 import functools
+import hashlib
 import hmac
 import logging
 import re
 import secrets
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, Optional
 from urllib.parse import urlsplit
@@ -57,6 +59,19 @@ class AccountsState:
     providers: Dict[str, Provider]
     public_url: str
     http: OAuthHTTP
+
+
+@dataclass(frozen=True)
+class SessionAccount:
+    """
+    The account a session cookie was made for, read from the signed cookie alone: the user's id
+    and identity_hash() of the identity they signed in with. account_row() checks both against
+    the database. It holds the key the hash is made with, so code without the app (the agent
+    stream's worker thread) can check it too.
+    """
+    user_id: int
+    identity: str
+    key: Any = field(repr=False)
 
 
 @dataclass
@@ -180,30 +195,69 @@ def accounts_enabled() -> bool:
     return state.db is not None and bool(state.providers) and bool(current_app.secret_key)
 
 
-def session_user_id() -> Optional[int]:
-    """The signed-in user's id from the session cookie alone, without asking the database"""
+def identity_hash(key: Any, provider: str, subject: str) -> str:
+    """
+    A keyed hash of a sign-in identity (the provider and the provider's id for the account),
+    kept in the session next to the user's id. An id alone can name someone else: a database
+    restored from a backup gives new accounts the ids of the accounts created after the backup,
+    whose cookies are still valid. The key is SECRET_KEY, so the cookie, which is signed but not
+    encrypted, doesn't show the provider's id.
+    """
+    key_bytes = key.encode("utf-8") if isinstance(key, str) else bytes(key)
+    message = f"litfinder-session-identity:{provider}:{subject}".encode("utf-8", "surrogatepass")
+    return hmac.new(key_bytes, message, hashlib.sha256).hexdigest()[:32]
+
+
+def session_account() -> Optional[SessionAccount]:
+    """
+    The account the session was made for, from the signed cookie alone, without asking the
+    database (so a visitor who isn't signed in costs no query); None if there is none. Check it
+    with account_row() before trusting it.
+    """
     if not accounts_enabled():
         return None
-    user_id = session.get("uid")
-    return user_id if isinstance(user_id, int) and not isinstance(user_id, bool) else None
+    user_id, identity = session.get("uid"), session.get("ident")
+    if not isinstance(user_id, int) or isinstance(user_id, bool) or not isinstance(identity, str) or not identity:
+        return None
+    return SessionAccount(user_id, identity, current_app.secret_key)
+
+
+def account_row(db_session, account: SessionAccount, lock: bool = False) -> Optional[User]:
+    """
+    The session's user row: the one with its id, if that row has the identity the session was
+    made for. None if the account was deleted or its id now belongs to another account. With
+    lock=True the row stays locked (FOR KEY SHARE on PostgreSQL) until the transaction ends, so
+    it can't be deleted or replaced before the caller's writes for it. Uses only its arguments.
+    """
+    query = select(User).where(User.id == account.user_id)
+    if lock:
+        query = query.with_for_update(read=True, key_share=True)
+    row = db_session.scalar(query)
+    if row is None or not same_token(identity_hash(account.key, row.provider, row.provider_subject),
+                                     account.identity):
+        return None
+    return row
 
 
 def current_user() -> Optional[UserInfo]:
-    """The signed-in user, or None. A session whose user no longer exists is cleared."""
+    """
+    The signed-in user, or None. A session whose account is gone, whose id now belongs to another
+    account, or that has no identity hash is cleared.
+    """
     if not accounts_enabled():
         return None
     if "litfinder_user" in g:
         return g.litfinder_user
     user = None
-    user_id = session_user_id()
-    if user_id is not None:
+    account = session_account()
+    if account is not None:
         with accounts().db.session() as db_session:
-            row = db_session.get(User, user_id)
+            row = account_row(db_session, account)
             if row is not None:
                 user = UserInfo(id=row.id, name=row.display_name, login=row.login, provider=row.provider,
                                 avatar_url=row.avatar_url, created_at=row.created_at)
-        if user is None:
-            session.clear()  # The account was deleted, e.g. from another browser
+    if user is None and "uid" in session:
+        session.clear()  # E.g. the account was deleted from another browser
     g.litfinder_user = user
     return user
 
@@ -383,6 +437,7 @@ def callback(provider: str):
         return auth_error("unavailable")
     session.clear()
     session["uid"] = user_id
+    session["ident"] = identity_hash(current_app.secret_key, identity.provider, identity.subject)
     session["csrf"] = secrets.token_urlsafe(32)
     session.permanent = True
     return redirect(state.public_url + safe_next(flow.get("next")))
@@ -391,7 +446,7 @@ def callback(provider: str):
 @bp.post("/auth/logout")
 def logout():
     """Sign out in this browser"""
-    if not accounts_enabled() or session.get("uid") is None:
+    if session_account() is None:  # Not signed in (and nothing to do when accounts are off)
         return jsonify({"status": "success"})
     problem = check_csrf()
     if problem is not None:

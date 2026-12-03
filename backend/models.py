@@ -54,8 +54,9 @@ class User(Base):
     __table_args__ = (
         CheckConstraint("provider IN ('github','google')", name="provider"),
         UniqueConstraint("provider", "provider_subject"),
-        # A session cookie names its user by id, so a deleted user's id must never be given to a new
-        # user. PostgreSQL's sequences never reuse an id; SQLite reuses the highest one unless asked not to.
+        # Never give a deleted user's id to a new user, a second safeguard for sessions (which also
+        # check the account's identity: auth.account_row). SQLite reuses the highest id unless asked
+        # not to; PostgreSQL's sequences don't, though restoring a backup sets them back.
         {"sqlite_autoincrement": True},
     )
 

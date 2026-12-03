@@ -13,8 +13,9 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import OperationalError
 
 import api_server
+import auth
 import library
-from conftest import CSRF, search_result, sign_in
+from conftest import CSRF, give_id_to_another_account, search_result, sign_in, start_session
 from database import Database, iso
 from models import AgentRun, Collection, CollectionPaper, SavedPaper, SearchHistory, User
 
@@ -744,11 +745,39 @@ def test_long_queries_are_cut_to_1000_characters(client, accounts, database, sea
     assert entries(client)[0]["query"] == "q" * 1000
 
 
-def test_anonymous_searches_are_not_recorded(client, accounts, database, searcher):
-    response = client.post("/api/search", json={"query": "gnn"})
+def test_anonymous_searches_are_not_recorded(client, accounts, database, searcher, monkeypatch, caplog):
+    def session():
+        raise AssertionError("an anonymous search used the database")
+    with monkeypatch.context() as patch:
+        patch.setattr(accounts.db, "session", session)
+        response = client.post("/api/search", json={"query": "gnn"})
     assert response.status_code == 200
     assert "Set-Cookie" not in response.headers
+    assert "Could not add the search to the history" not in caplog.text  # It never asked the database
     assert count_rows(database)["search_history"] == 0
+
+
+@pytest.mark.parametrize("change", ["deleted", "id given to another account"])
+def test_a_search_is_recorded_only_into_the_sessions_account(client, accounts, database, searcher, caplog, change):
+    user_id = sign_in(client, database)
+    if change == "deleted":  # E.g. from another browser
+        with database.session() as session:
+            session.delete(session.get(User, user_id))
+    else:  # E.g. by restoring a backup taken before the account was created
+        give_id_to_another_account(database, user_id)
+
+    response = client.post("/api/search", json={"query": "gnn"})
+    assert response.status_code == 200
+    assert without_response_time(response) == search_result()
+    assert "Set-Cookie" not in response.headers  # Recording leaves the session alone
+    assert count_rows(database)["search_history"] == 0
+    assert "Could not add the search to the history" not in caplog.text  # Nothing failed
+
+    if change != "deleted":
+        newcomer = api_server.app.test_client()
+        start_session(newcomer, user_id, "github", "2")
+        assert newcomer.post("/api/search", json={"query": "transformers"}).status_code == 200
+        assert [entry["query"] for entry in entries(newcomer)] == ["transformers"]
 
 
 def test_without_accounts_searching_never_reads_the_session(client, searcher):
@@ -775,22 +804,19 @@ def without_response_time(response):
     return body
 
 
-@pytest.mark.parametrize("failure", ["database down", "bug", "account deleted"])
+@pytest.mark.parametrize("failure", ["database down", "bug"])
 def test_a_search_answers_the_same_when_recording_fails(client, accounts, database, searcher, monkeypatch, caplog,
                                                         failure):
-    user_id = sign_in(client, database)
+    sign_in(client, database)
     expected = without_response_time(api_server.app.test_client().post("/api/search", json={"query": "gnn"}))
     if failure == "database down":
         def session():
             raise OperationalError("SELECT", {}, Exception("connection refused"))
         monkeypatch.setattr(accounts.db, "session", session)
-    elif failure == "bug":
+    else:
         def broken(options):
             raise RuntimeError("bug")
         monkeypatch.setattr(library, "filters_from", broken)
-    else:
-        with database.session() as session:
-            session.delete(session.get(User, user_id))
 
     response = client.post("/api/search", json={"query": "gnn"})
     assert response.status_code == 200
@@ -820,6 +846,11 @@ def test_a_saved_agent_answer_reopens_for_its_owner_only(client, accounts, datab
     assert other.get(f"/api/agent-runs/{their_run}").status_code == 200
 
 
+def account(user_id: int, provider: str = "github", subject: str = "1") -> auth.SessionAccount:
+    """The session's account after signing in as this identity, as the agent stream passes it on"""
+    return auth.SessionAccount(user_id, auth.identity_hash("k" * 40, provider, subject), "k" * 40)
+
+
 def test_recording_an_agent_run(database):
     with database.session() as session:
         user = User(provider="github", provider_subject="1", display_name="Ada")
@@ -832,7 +863,12 @@ def test_recording_an_agent_run(database):
                         "usage": {"prompt_tokens": 300, "completion_tokens": 60, "llm_calls": 3}},
               "metadata": {"total_results": 1, "processing_time": 2.5}, "response_time": 2.75,
               "score": float("nan"), "run_id": 123}
-    run_id = library.record_agent_run(database, user_id, "gnn\x00 for drug discovery", result)
+    # Nothing for a session made for another identity (even with this account's id) or another account
+    for other in (account(user_id, subject="2"), account(user_id, provider="google"), account(user_id + 1)):
+        assert library.record_agent_run(database, other, "gnn", result) is None
+    assert count_rows(database)["search_history"] == 0
+
+    run_id = library.record_agent_run(database, account(user_id), "gnn\x00 for drug discovery", result)
     assert isinstance(run_id, int)
     with database.session() as session:
         run = session.get(AgentRun, run_id)
@@ -855,7 +891,7 @@ def test_a_run_that_cannot_be_saved_never_logs_the_database_password(monkeypatch
 
     monkeypatch.setattr(db, "session", session)
     try:
-        assert library.record_agent_run(db, 1, "gnn", {"status": "success", "results": []}) is None
+        assert library.record_agent_run(db, account(1), "gnn", {"status": "success", "results": []}) is None
     finally:
         db.engine.dispose()
     assert "Could not save the agent run: RuntimeError" in caplog.text

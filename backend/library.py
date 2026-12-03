@@ -8,8 +8,9 @@ usage limit; the per-account caps below and the app's 2 MB body limit bound what
 can store.
 
 The search endpoints add to the history from here: record_search (POST /api/search, in the
-request) and record_agent_run (the agent stream's worker thread). Both are best-effort: a failure
-is logged and never changes the search's answer.
+request) and record_agent_run (the agent stream's worker thread). Both write only into the account
+the session was made for (auth.account_row) and are best-effort: a failure is logged and never
+changes the search's answer.
 
 Like auth.py, this module never imports api_server.
 """
@@ -208,19 +209,23 @@ def log_failure(db: Optional[Database], what: str, e: Exception) -> None:
 def record_search(mode: str, query: Any, options: Any, result_count: int) -> None:
     """
     Add a search to the signed-in user's history; POST /api/search calls it after a success.
-    Nothing happens for a visitor who isn't signed in or when accounts are off. Repeating the
-    user's newest search (same mode, query and filters) updates that entry's time and result
-    count instead of adding another. Never raises: a failure is logged and the search answers
-    as usual.
+    Nothing happens for a visitor who isn't signed in, when accounts are off, or when the
+    session's account is gone or its id belongs to another account. Repeating the user's newest
+    search (same mode, query and filters) updates that entry's time and result count instead of
+    adding another. Never raises: a failure is logged and the search answers as usual. It leaves
+    the session alone, so a slow search never changes the cookie.
     """
     db = None
     try:
-        user_id = auth.session_user_id()  # The signed cookie only: no query for anonymous visitors
-        if user_id is None:
+        account = auth.session_account()  # The signed cookie only: no query for anonymous visitors
+        if account is None:
             return
+        user_id = account.user_id
         db = auth.accounts().db
         text, filters, now = history_query(query), filters_from(options), utcnow()
         with db.session() as session:
+            if auth.account_row(session, account, lock=True) is None:
+                return
             newest = session.scalar(select(SearchHistory).where(SearchHistory.user_id == user_id)
                                     .order_by(SearchHistory.id.desc()).limit(1))
             if newest is not None and (newest.mode, newest.query, newest.filters) == (mode, text, filters):
@@ -233,11 +238,13 @@ def record_search(mode: str, query: Any, options: Any, result_count: int) -> Non
         log_failure(db, "Could not add the search to the history", e)
 
 
-def record_agent_run(db: Database, user_id: int, query: Any, result: Dict[str, Any]) -> Optional[int]:
+def record_agent_run(db: Database, account: auth.SessionAccount, query: Any,
+                     result: Dict[str, Any]) -> Optional[int]:
     """
-    Keep a successful agent search of a signed-in user: a history entry and its answer (`result`,
-    the body the stream sends, without run_id). Returns the run's id, or None if it couldn't be
-    stored (e.g. the account was deleted meanwhile); the failure is logged, never raised.
+    Keep a successful agent search of a signed-in user (`account`, the session's account when the
+    search started): a history entry and its answer (`result`, the body the stream sends, without
+    run_id). Returns the run's id, or None if nothing was stored: the account is gone or its id
+    belongs to another account by now, or the write failed (logged, never raised).
 
     The agent stream calls this on its worker thread, so it uses only its arguments: no request,
     session or g.
@@ -249,7 +256,9 @@ def record_agent_run(db: Database, user_id: int, query: Any, result: Dict[str, A
         body = json.loads(json.dumps({key: value for key, value in result.items() if key != "run_id"}, default=str))
         stored = storable(body)
         with db.session() as session:
-            entry = SearchHistory(user_id=user_id, mode="agent", query=history_query(query), filters={},
+            if auth.account_row(session, account, lock=True) is None:
+                return None
+            entry = SearchHistory(user_id=account.user_id, mode="agent", query=history_query(query), filters={},
                                   result_count=len(result.get("results") or []), created_at=utcnow())
             session.add(entry)
             session.flush()

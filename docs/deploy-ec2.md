@@ -218,9 +218,9 @@ claude mcp add --transport http litfinder-cloud https://YOUR_ADDRESS/mcp --heade
 | Restart after a reboot | Automatic: Docker starts at boot and the containers use `restart: unless-stopped` |
 | Change the limits | Edit `LIMIT_*` in `backend/.env`, then `deploy/deploy.sh` |
 | Back up the database | Automatic: `deploy/deploy.sh` saves a `pg_dump` to `~/litfinder-backups` before every update and keeps the newest 7. They are on the instance's own disk, so also schedule EBS snapshots (EC2 → Lifecycle Manager) |
-| Restore a backup | `deploy/deploy.sh exec -T db pg_restore -U litfinder -d litfinder --clean --if-exists < ~/litfinder-backups/FILE.dump`. With sign-in on, then sign everyone out: change `SECRET_KEY` in `backend/.env` and run `deploy/deploy.sh`. The restore sets the counter for user ids back to where it was at the backup, so a new account could get the id of an account created after the backup while that account's session cookie is still valid |
+| Restore a backup | `deploy/deploy.sh exec -T db pg_restore -U litfinder -d litfinder --clean --if-exists < ~/litfinder-backups/FILE.dump`. The accounts and everything saved in them return to how they were at the backup. Sessions of accounts that existed at the backup keep working. Sessions of accounts created after it are signed out; signing in again brings back the person's account as it was at the backup, or starts a new, empty one if the backup has none |
 | Query the database | `deploy/deploy.sh exec db psql -U litfinder litfinder` (runs inside the container); its logs: `deploy/deploy.sh logs db` |
-| Roll back to an older commit | `git checkout COMMIT && deploy/deploy.sh`. If the newer version added a migration, the older one won't start on its schema: first undo it with the newer code, `deploy/deploy.sh exec web alembic -c backend/alembic.ini downgrade REVISION` (this deletes what the migration added), or restore the backup taken before the update (then sign everyone out, as after any restore) |
+| Roll back to an older commit | `git checkout COMMIT && deploy/deploy.sh`. If the newer version added a migration, the older one won't start on its schema: first undo it with the newer code, `deploy/deploy.sh exec web alembic -c backend/alembic.ini downgrade REVISION` (this deletes what the migration added), or restore the backup taken before the update |
 | Pause to save money | EC2 → Instances → Stop; Start it again later (the Elastic IP stays) |
 | Watch spending | AWS Budgets emails, the OpenAI usage page, and `usage` in `/api/health_check` |
 
@@ -230,7 +230,7 @@ claude mcp add --transport http litfinder-cloud https://YOUR_ADDRESS/mcp --heade
 - `backend/.env` and `deploy/.env` are ignored by git; never commit them. Rotate the API keys if you think they leaked.
 - The firewall (ufw) allows only SSH, HTTP and HTTPS. Docker-published ports bypass ufw, which is why the production compose file publishes only Caddy's. The database publishes no port at all.
 - Sign-in is optional. With it, sign-in uses OAuth with PKCE, the session cookie is `__Host-` prefixed, Secure, HttpOnly and SameSite=Lax, signed-in writes need a CSRF token and this site's `Origin`, and neither email addresses nor provider tokens are stored. The usage limits apply to everyone, signed in or not: they cap what anyone can spend, but anyone can use the demo up to them.
-- A session lasts 14 days from sign-in. Signing out ends it in that browser only; to sign everyone out, for example after restoring a backup, change `SECRET_KEY` in `backend/.env` and run `deploy/deploy.sh`.
+- A session lasts 14 days from sign-in and only ever signs in the account it was made for, even after a restore. Signing out ends it in that browser only; to sign everyone out, change `SECRET_KEY` in `backend/.env` and run `deploy/deploy.sh`.
 - The backups in `~/litfinder-backups` hold the signed-in users' saved papers and searches, so keep them as private as `backend/.env`.
 
 ## 7. Automatic deployment (CI/CD)

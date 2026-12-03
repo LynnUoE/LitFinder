@@ -313,8 +313,29 @@ def sign_in(client, database: Database, name: str = "Ada", provider: str = "gith
         session.add(user)
         session.flush()
         user_id = user.id
+    start_session(client, user_id, provider, subject)
+    return user_id
+
+
+def start_session(client, user_id: int, provider: str = "github", subject: str = "1") -> None:
+    """Give the test client the session a sign-in as this identity would (needs the `accounts` fixture)"""
+    import auth
     with client.session_transaction() as session:
         session["uid"] = user_id
+        session["ident"] = auth.identity_hash(client.application.secret_key, provider, subject)
         session["csrf"] = "csrf-test"
         session.permanent = True
-    return user_id
+
+
+def give_id_to_another_account(database: Database, user_id: int, provider: str = "github",
+                               subject: str = "2") -> None:
+    """
+    What restoring a backup can do to an account created after the backup: its row is gone, and
+    the id counter, set back, gives its id to the next sign-up (here Grace, by default GitHub
+    account 2), while the old account's session cookie is still valid
+    """
+    with database.session() as session:
+        session.delete(session.get(User, user_id))
+    with database.session() as session:
+        session.add(User(id=user_id, provider=provider, provider_subject=subject, display_name="Grace",
+                         login="grace" if provider == "github" else None))

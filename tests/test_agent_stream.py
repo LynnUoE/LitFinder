@@ -19,7 +19,8 @@ from agent import ResearchAgent
 from models import AgentRun, SearchHistory, User
 from usage_limits import HOUR, Limit, UsageLimiter
 
-from conftest import FakeLLM, FakeOpenAlex, answer, completion, make_work, sign_in, tool_call
+from conftest import (FakeLLM, FakeOpenAlex, answer, completion, give_id_to_another_account, make_work, sign_in,
+                      start_session, tool_call)
 
 STREAM = "/api/agent-search/stream"
 SEARCH = {"query": "gnn drug discovery", "from_year": None, "to_year": None,
@@ -580,11 +581,16 @@ def test_a_signed_in_users_answer_is_saved(client, accounts, database, use_agent
     assert all_free(slots)
 
 
-def test_an_anonymous_answer_is_not_saved(client, accounts, database, use_agent, slots):
+def test_an_anonymous_answer_is_not_saved(client, accounts, database, use_agent, slots, monkeypatch, caplog):
+    def session():
+        raise AssertionError("an anonymous search used the database")
     use_agent(FakeLLM(script()))
-    _, events = run_stream(client)
+    with monkeypatch.context() as patch:
+        patch.setattr(database, "session", session)
+        _, events = run_stream(client)
     name, result = events[-1]
     assert name == "result" and result["status"] == "success" and result["run_id"] is None
+    assert "Could not save the agent run" not in caplog.text  # It never asked the database
     assert rows(database, SearchHistory) == [] and rows(database, AgentRun) == []
     assert all_free(slots)
 
@@ -611,7 +617,53 @@ def test_an_answer_whose_account_is_gone_is_still_delivered(client, accounts, da
     assert name == "result" and result["status"] == "success" and result["run_id"] is None
     assert [name for name, _ in events].count("error") == 0
     assert rows(database, SearchHistory) == [] and rows(database, AgentRun) == []
-    assert "Could not save the agent run: IntegrityError" in caplog.text
+    assert "Could not save the agent run" not in caplog.text  # Nothing failed: there is no account to save to
+    assert all_free(slots)
+
+
+def test_an_answer_is_never_saved_into_another_account_given_the_sessions_id(client, accounts, database,
+                                                                             use_agent, slots, caplog):
+    # The database was restored from a backup taken before this account was created, and the next
+    # sign-up, Grace, got its id
+    user_id = sign_in(client, database)
+    give_id_to_another_account(database, user_id)
+    use_agent(FakeLLM(script()))
+    response, events = run_stream(client)
+
+    assert "Set-Cookie" not in response.headers
+    name, result = events[-1]
+    assert name == "result" and result["status"] == "success" and result["run_id"] is None
+    assert rows(database, SearchHistory) == [] and rows(database, AgentRun) == []
+    assert "Could not save the agent run" not in caplog.text
+
+    # Grace's own answers are saved
+    newcomer = api_server.app.test_client()
+    start_session(newcomer, user_id, "github", "2")
+    use_agent(FakeLLM(script()))
+    _, events = run_stream(newcomer)
+    run_id = events[-1][1]["run_id"]
+    run, = rows(database, AgentRun)
+    entry, = rows(database, SearchHistory)
+    assert (run.id, entry.user_id) == (run_id, user_id)
+    assert all_free(slots)
+
+
+def test_an_answer_is_not_saved_if_the_sessions_id_is_given_away_during_the_run(client, accounts, database,
+                                                                                use_agent, slots):
+    # The worker checks the account when it saves, not only when the request starts
+    user_id = sign_in(client, database)
+    llm = use_agent(GatedLLM(script()))
+    response = client.post(STREAM, json={"query": "gnn"}, buffered=False)
+    chunks = iter(response.response)
+    assert next(chunks) == b": stream opened\n\n"
+    give_id_to_another_account(database, user_id)
+    llm.gate.set()
+    events = parse_sse(b"".join(chunks).decode())
+    response.close()
+
+    name, result = events[-1]
+    assert name == "result" and result["status"] == "success" and result["run_id"] is None
+    assert rows(database, SearchHistory) == [] and rows(database, AgentRun) == []
     assert all_free(slots)
 
 
