@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# Start a LitFinder image and check that it serves the app (CI's docker job runs this).
+#
+#   deploy/smoke-test.sh                  # test litfinder:ci
+#   deploy/smoke-test.sh litfinder        # or another image
+#
+# SMOKE_PORT (default 5099) is the host port the app is published on, on 127.0.0.1 only.
+# The containers get a placeholder API key and an unreachable LLM endpoint, so no step
+# contacts a paid API.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+image=${1:-litfinder:ci}
+port=${SMOKE_PORT:-5099}
+network=litfinder-smoke
+containers=(litfinder-smoke)
+
+# Every app container gets this env. Nothing listens on port 9, so an LLM call fails offline
+# after the SDK's retries, and the health check never asks the provider about the key.
+app_env=(-e OPENAI_API_KEY=ci-placeholder -e LLM_HEALTH_CHECK=false -e LLM_BASE_URL=http://127.0.0.1:9/v1
+         -e HOST=0.0.0.0 -e DEBUG=false)
+
+remove_all() {
+    for name in "${containers[@]}"; do
+        docker rm -f "$name" >/dev/null 2>&1 || true
+    done
+    docker network rm "$network" >/dev/null 2>&1 || true
+}
+
+on_exit() {
+    local status=$?
+    if [ "$status" -ne 0 ]; then
+        for name in "${containers[@]}"; do
+            if docker container inspect "$name" >/dev/null 2>&1; then
+                echo "--- docker logs $name" >&2
+                docker logs "$name" >&2 || true
+            fi
+        done
+        echo "Smoke test FAILED" >&2
+    fi
+    remove_all
+    exit "$status"
+}
+
+# wait_for URL CONTAINER: poll until the server answers at all (any HTTP status), up to 60 s
+wait_for() {
+    for _ in $(seq 1 30); do
+        if curl -sS -o /dev/null --max-time 5 "$1" 2>/dev/null; then
+            return 0
+        fi
+        if [ "$(docker container inspect -f '{{.State.Running}}' "$2")" != "true" ]; then
+            echo "$2 stopped before answering $1" >&2
+            return 1
+        fi
+        sleep 2
+    done
+    echo "No answer from $1 after 60 s" >&2
+    return 1
+}
+
+remove_all  # Leftovers from an interrupted run
+trap on_exit EXIT
+docker network create "$network" >/dev/null
+
+echo "Run 1: $image without a database, on http://127.0.0.1:$port"
+docker run -d --name litfinder-smoke --network "$network" --network-alias web \
+    -p "127.0.0.1:$port:5001" "${app_env[@]}" "$image" >/dev/null
+wait_for "http://127.0.0.1:$port/api/health_check" litfinder-smoke
+
+python3 - "http://127.0.0.1:$port" <<'PY'
+import json
+import sys
+import urllib.error
+import urllib.request
+
+base = sys.argv[1]
+
+
+def get(path):
+    try:
+        with urllib.request.urlopen(base + path, timeout=30) as response:
+            return response.status, response.headers, response.read()
+    except urllib.error.HTTPError as error:
+        return error.code, error.headers, error.read()
+
+
+def check(ok, what):
+    if not ok:
+        sys.exit(f"FAIL: {what}")
+    print(f"ok: {what}")
+
+
+status, headers, body = get("/api/health_check")
+health = json.loads(body)
+check(status == 200 and health["status"] == "healthy",
+      f"/api/health_check is 200 and healthy (got {status}, {health.get('status')!r})")
+
+status, headers, body = get("/api/nope")
+check(status == 404 and headers.get_content_type() == "application/json"
+      and json.loads(body) == {"status": "error", "message": "Resource not found"},
+      f"/api/nope is a JSON 404 (got {status}, {headers.get_content_type()})")
+PY
+
+echo "Smoke test passed"

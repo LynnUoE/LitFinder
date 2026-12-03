@@ -272,7 +272,7 @@ Both call the same `tools.py` code.
 | `POST /api/process-query` | Structured query analysis without searching |
 | `GET /api/health_check` | Health, request stats and usage. Also checks that the LLM provider accepts the API key (free, at most every 5 minutes) and answers `503` with `"status": "unhealthy"` if it doesn't, e.g. when the key has expired |
 
-Errors return a JSON body with `status: "error"` and a `message`. LLM or OpenAlex failures return `502`, unknown publications `404`, and invalid input `400` or `422`.
+Errors return a JSON body with `status: "error"` and a `message`. LLM or OpenAlex failures return `502`, unknown publications and GET requests to unknown `/api/...` paths `404` (a POST, PUT or DELETE to an unknown path gets `405`), and invalid input `400` or `422`.
 
 ## Testing
 
@@ -281,11 +281,12 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-The 120 tests run offline in under a second. Fake LLM, OpenAlex and reranker clients stand in for the real services. The tests cover:
+The 131 tests run offline in under a second. Fake LLM, OpenAlex and reranker clients stand in for the real services. The tests don't use the LLM or OpenAlex keys in `backend/.env`, and they point the LLM at a closed local port, so they never spend API credit. The tests cover:
 
 - retrieval: semantic search, keyword query fusion, duplicate merging, filters, reranking, the citation prior, citation expansion, strategy defaults, OpenAlex budget errors and timeouts
 - the evaluation metrics
 - the health check's API key check: caching, rejected keys, inconclusive failures
+- the API routes: JSON `404` for GET requests to unknown `/api` paths, the `Allow` header on `405`, a usage limit on every endpoint that spends API credit
 - tool schemas and argument validation
 - the agent loop: `tool_call_id` pairing, parallel calls, invented IDs, forced final step, API errors
 - the Structured Outputs fallback

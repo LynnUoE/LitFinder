@@ -17,6 +17,7 @@ from health import LLMKeyCheck, create_check_client
 from llm import DEFAULT_LLM_MODEL
 from usage_limits import Limit, UsageLimiter
 from werkzeug.middleware.proxy_fix import ProxyFix
+from werkzeug.exceptions import NotFound
 
 # Load environment variables
 from dotenv import load_dotenv
@@ -205,9 +206,11 @@ def index():
 @app.route('/<path:path>')
 def static_files(path):
     """Serve static files"""
+    if path == 'api' or path.startswith('api/'):
+        abort(404)  # Unknown API paths (and GETs of POST-only ones) get JSON, never the page
     try:
         return send_from_directory(app.static_folder, path)
-    except:
+    except NotFound:
         # If the file doesn't exist, return the index for client-side routing
         return send_from_directory(app.static_folder, 'index.html')
 
@@ -714,11 +717,15 @@ def not_found(error):
 
 @app.errorhandler(405)
 def method_not_allowed(error):
-    """Handle 405 errors"""
-    return jsonify({
+    """Handle 405 errors, keeping the Allow header that lists the valid methods"""
+    response = jsonify({
         'status': 'error',
         'message': 'Method not allowed'
-    }), 405
+    })
+    response.status_code = 405
+    if getattr(error, 'valid_methods', None):
+        response.headers['Allow'] = ', '.join(sorted(error.valid_methods))
+    return response
 
 @app.errorhandler(408)
 def request_timeout(error):

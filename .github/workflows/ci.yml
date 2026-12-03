@@ -1,7 +1,7 @@
 # CI on every pull request and push to main; CD to the EC2 server after CI passes on main.
 #
 #   test    offline unit tests (fake LLM / OpenAlex / GitHub clients, so no secrets)
-#   docker  build the production image and check that the app starts in it
+#   docker  build the production image and check that the app starts in it (deploy/smoke-test.sh)
 #   deploy  main only: the server pulls this commit and rebuilds (docs/deploy-ec2.md, "Automatic deployment")
 name: CI/CD
 
@@ -54,17 +54,8 @@ jobs:
           load: true
           cache-from: type=gha
           cache-to: type=gha,mode=max
-      - name: Start the app and wait for its health check
-        run: |
-          docker run -d --name litfinder -p 127.0.0.1:5001:5001 \
-            -e OPENAI_API_KEY=ci-placeholder -e LLM_HEALTH_CHECK=false \
-            -e HOST=0.0.0.0 -e DEBUG=false litfinder:ci
-          for attempt in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:5001/api/health_check; then exit 0; fi
-            sleep 2
-          done
-          docker logs litfinder
-          exit 1
+      - name: Start the app in the image and check it
+        run: deploy/smoke-test.sh litfinder:ci
 
   deploy:
     needs: [test, docker]

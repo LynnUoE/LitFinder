@@ -15,3 +15,12 @@ tests
 config
 nginx.conf
 *.md
+
+# Frontend dependencies and build output from the host
+**/node_modules
+web/dist
+web/coverage
+
+# Local tool state (may contain tokens)
+.codex
+.claude

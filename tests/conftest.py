@@ -1,6 +1,17 @@
 """
 Test doubles for the LLM and OpenAlex, so tests run offline and deterministically.
 """
+import os
+# Tests never use the keys and account settings in backend/.env and can never reach a paid API:
+# an unfaked LLM call fails offline (connection refused after the SDK's retries, about 20 s), and
+# a slow test is the signal. This runs before any app module is imported, and load_dotenv() never
+# overrides a variable that is already set, even to "".
+for name in ("DATABASE_URL", "SECRET_KEY", "PUBLIC_URL", "GITHUB_OAUTH_CLIENT_ID", "GITHUB_OAUTH_CLIENT_SECRET",
+             "GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET", "USAGE_LIMITS", "LLM_API_KEY", "OPENALEX_API_KEY"):
+    os.environ[name] = ""
+os.environ.update(OPENAI_API_KEY="test-placeholder", LLM_BASE_URL="http://127.0.0.1:9/v1",
+                  LLM_HEALTH_CHECK="false", RERANKER="none")
+
 import json
 from types import SimpleNamespace
 from typing import Dict, List, Optional
@@ -138,3 +149,10 @@ class FakeLLM:
 @pytest.fixture
 def fake_openalex():
     return FakeOpenAlex()
+
+
+@pytest.fixture
+def client():
+    """A test client for the Flask app (importing api_server never contacts a service)"""
+    import api_server
+    return api_server.app.test_client()

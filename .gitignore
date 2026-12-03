@@ -16,3 +16,12 @@ publication_results.json
 .DS_Store
 .idea/
 .vscode/
+
+# Local tool state (may contain tokens)
+.codex/
+.claude/
+
+# Frontend
+node_modules/
+web/dist/
+web/coverage/
