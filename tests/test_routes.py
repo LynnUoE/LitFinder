@@ -1,4 +1,7 @@
+import io
+
 import pytest
+from flask import request
 
 import api_server
 
@@ -153,3 +156,94 @@ def test_tests_never_use_the_configured_database():
     # A DATABASE_URL in backend/.env never reaches the app in tests; the database tests use their own
     assert api_server.Config.DATABASE_URL is None
     assert api_server.db is None and api_server.db_check is None
+
+
+AUTH_ENDPOINTS = {"auth.me", "auth.delete_me", "auth.login", "auth.callback", "auth.logout"}
+
+
+def test_account_endpoints_exist_and_spend_nothing():
+    assert AUTH_ENDPOINTS <= set(api_server.app.view_functions)
+    assert not AUTH_ENDPOINTS & set(api_server.LIMITED_ENDPOINTS)
+
+
+@pytest.mark.parametrize("method, path, endpoint", [
+    ("GET", "/api/me", "auth.me"),
+    ("DELETE", "/api/me", "auth.delete_me"),
+    ("GET", "/api/auth/github/login", "auth.login"),
+    ("GET", "/api/auth/google/login", "auth.login"),
+    ("GET", "/api/auth/github/callback", "auth.callback"),
+    ("GET", "/api/auth/google/callback", "auth.callback"),
+    ("POST", "/api/auth/logout", "auth.logout"),
+    ("GET", "/api/auth/gitlab/login", "static_files"),  # Then a JSON 404
+])
+def test_account_routes(method, path, endpoint):
+    assert api_server.app.url_map.bind("x").match(path, method=method)[0] == endpoint
+
+
+def test_account_routes_answer_other_methods_with_405(client):
+    response = client.post("/api/auth/github/login")
+    assert response.status_code == 405
+    # Like every GET of a POST-only API path, this is a JSON 404
+    response = client.get("/api/auth/logout")
+    assert response.status_code == 404 and response.is_json
+    response = client.put("/api/me")
+    assert response.status_code == 405
+    assert {"GET", "DELETE"} <= {method.strip() for method in response.headers["Allow"].split(",")}
+
+
+@pytest.mark.parametrize("path", ["/api/me", "/api/health_check", "/api/nope"])
+def test_api_answers_are_never_cached(client, path):
+    assert client.get(path).headers["Cache-Control"] == "no-store"
+
+
+def test_the_stream_keeps_its_own_cache_header():
+    # no_store_api only fills in a missing Cache-Control
+    with api_server.app.test_request_context("/api/agent-search/stream"):
+        response = api_server.app.response_class("x", headers={"Cache-Control": "no-cache"})
+        assert api_server.no_store_api(response).headers["Cache-Control"] == "no-cache"
+
+
+def test_pages_are_not_marked_no_store(client, static_dir):
+    assert "no-store" not in client.get("/results?q=x").headers["Cache-Control"]
+    assert "no-store" not in client.get("/assets/app.js").headers["Cache-Control"]
+
+
+@pytest.mark.parametrize("path", ["/api/search", "/api/agent-search", "/api/agent-search/stream", "/api/auth/logout"])
+def test_bodies_over_2_mb_are_json_413s(client, path):
+    body = '{"query": "' + "x" * (2 * 1024 * 1024) + '"}'
+    response = client.post(path, data=body, content_type="application/json")
+    assert response.status_code == 413
+    assert response.get_json() == {"status": "error", "code": "too_large",
+                                   "message": "The request body is too large (at most 2 MB)"}
+
+
+# A chunked body has no Content-Length; gunicorn and the dev server mark its end with wsgi.input_terminated
+CHUNKED = {"headers": {"Transfer-Encoding": "chunked", "Content-Type": "application/json"},
+           "environ_overrides": {"wsgi.input_terminated": True}}
+
+
+@pytest.mark.parametrize("path", ["/api/search", "/api/advanced-search", "/api/process-query", "/api/agent-search",
+                                  "/api/agent-search/stream", "/api/auth/logout"])
+def test_chunked_bodies_over_2_mb_are_json_413s(client, path):
+    body = b'{"query": "' + b"x" * (3 * 1024 * 1024) + b'"}'
+    response = client.post(path, input_stream=io.BytesIO(body), **CHUNKED)
+    assert response.status_code == 413
+    assert response.get_json()["code"] == "too_large"
+
+
+def test_a_chunked_body_under_the_limit_reaches_the_view():
+    with api_server.app.test_request_context("/api/search", method="POST",
+                                             input_stream=io.BytesIO(b'{"query": "gnn"}'), **CHUNKED):
+        assert request.content_length is None
+        assert api_server.reject_large_bodies() is None
+        assert request.get_json() == {"query": "gnn"}
+
+
+@pytest.mark.parametrize("status, code", [(401, "unauthenticated"), (403, "forbidden")])
+def test_401_and_403_are_json(status, code):
+    with api_server.app.test_request_context("/api/x"):
+        from werkzeug.exceptions import default_exceptions
+        response = api_server.app.handle_user_exception(default_exceptions[status]())
+        response = api_server.app.make_response(response)
+    assert response.status_code == status
+    assert response.get_json()["code"] == code and response.get_json()["status"] == "error"

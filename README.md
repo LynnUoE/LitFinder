@@ -57,6 +57,8 @@ python backend/api_server.py
 
 Open http://localhost:5001 and describe what you're looking for; switch the search box from **Search** to **Agent** to try agent search. Flask serves the built frontend (`web/dist`) as well as the API, so no other server is needed locally. For UI work, run `npm --prefix web run dev` next to the Flask server and open http://localhost:5173: it reloads on every change and proxies `/api` to Flask at http://127.0.0.1:5001. To use a backend on another local port, set `API_TARGET`, e.g. `API_TARGET=http://127.0.0.1:5002 npm --prefix web run dev`.
 
+Searching never needs an account. Sign-in with GitHub or Google is optional and off by default; to turn it on, start a database (`docker compose up -d db`) and set `DATABASE_URL`, `SECRET_KEY`, `PUBLIC_URL` and the id and secret of at least one OAuth app ([Accounts](#accounts)).
+
 ### Configuration
 
 Set these in `backend/.env`:
@@ -80,6 +82,10 @@ Set these in `backend/.env`:
 | `RESEARCHER_EMAIL` | `research@example.com` | Contact email sent to OpenAlex |
 | `STATIC_FOLDER` | `../web/dist` | The frontend build that Flask serves, relative to `backend/` |
 | `DATABASE_URL` | none | PostgreSQL URL, e.g. `postgresql://litfinder:litfinder@localhost:5432/litfinder`; optional ([Database](#database)). Docker Compose sets it |
+| `SECRET_KEY` | none | Signs the session cookie. Required for sign-in, at least 32 characters ([Accounts](#accounts)) |
+| `PUBLIC_URL` | `http://localhost:5001` | The address you open the app at, as `scheme://host[:port]` with no path: OAuth callbacks go to `{PUBLIC_URL}/api/auth/<provider>/callback`, and signed-in writes must come from this origin. `http://localhost:5173` with the Vite dev server; `http` is allowed for localhost only. The production compose file sets it |
+| `GITHUB_OAUTH_CLIENT_ID`, `GITHUB_OAUTH_CLIENT_SECRET` | none | A GitHub OAuth App, for sign-in with GitHub. Not the MCP tools' `GITHUB_TOKEN` and `GITHUB_REPO` |
+| `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET` | none | A Google OAuth client of type "Web application", for sign-in with Google |
 | `PORT` | `5001` | API port (macOS AirPlay Receiver occupies 5000) |
 
 ### Database
@@ -107,6 +113,36 @@ alembic -c backend/alembic.ini upgrade head && alembic -c backend/alembic.ini ch
 ```
 
 **Health.** `GET /api/health_check` reports the database under `checks.db`: `{"status": "ok"}`, `{"status": "not_configured"}` without `DATABASE_URL`, or `{"status": "error", "message": "The database is unreachable"}`, which makes the endpoint answer `503` with `"status": "unhealthy"`. It asks the database at most every 10 seconds and gives up connecting after 2 seconds; the reason for an error goes to the server log only, and log lines never show the password. Queries from the app stop after 5 seconds (`statement_timeout`); migrations have no limit.
+
+### Accounts
+
+Sign-in is optional: searching, agent search and the paper pages work the same without an account. With a database, a `SECRET_KEY` and at least one OAuth app configured, the server lets people sign in with GitHub or Google, and `GET /api/me` tells the frontend whether sign-in is available, who is signed in and their CSRF token. Without them, `/api/me` answers `"accounts_enabled": false` and the server keeps no account data. The web app doesn't offer sign-in yet, so saved papers and recent searches are kept in the browser for now.
+
+**How sign-in works.** `/api/auth/<github|google>/login` sends the browser to the provider with a random `state` and a PKCE challenge (S256), both tied to this browser's session cookie, and the provider sends it back to `/api/auth/<provider>/callback`. The server then exchanges the code (with the client secret and the PKCE verifier), reads the user's public profile once and drops the provider's token. GitHub is asked for no scope (the public profile only) and Google for `openid profile`; no email address is requested.
+
+- **Stored:** the provider, the provider's id for the account, the display name, the GitHub username, an avatar URL (only from GitHub's or Google's avatar hosts) and the sign-up and last sign-in times. **Not stored:** email addresses, passwords and provider tokens.
+- **GitHub and Google sign-ins are separate accounts**, even for the same person; accounts are never linked by email.
+- **The session** is Flask's signed cookie, valid for 14 days after signing in. Visitors who never start a sign-in get no cookie. Its name and flags depend on `PUBLIC_URL`:
+
+  | `PUBLIC_URL` | Cookie | Flags |
+  |---|---|---|
+  | `http://localhost:…` (development) | `litfinder_session` | `HttpOnly; SameSite=Lax; Path=/` |
+  | `https://…` (production) | `__Host-litfinder_session` | `Secure; HttpOnly; SameSite=Lax; Path=/`, no `Domain` |
+
+  With the `__Host-` prefix, browsers accept the cookie only from that exact host over https, so another host, such as another `*.sslip.io` name, can't set it. `SameSite=Lax` (not `Strict`) lets the cookie come back with the provider's redirect.
+- **Writes by a signed-in user** (`POST /api/auth/logout`, `DELETE /api/me`) need the `X-CSRF-Token` header with the `csrf_token` from `/api/me`, and are refused (`403`, `code: "csrf"`) when the browser's `Origin` isn't `PUBLIC_URL`'s.
+- **`DELETE /api/me`** deletes the account and everything stored for it. Signing out clears the session in that browser only; changing `SECRET_KEY` signs everyone out.
+- When sign-in fails, the browser returns to `/?auth_error=<reason>`: `expired` (no sign-in started from this browser, or it took over 10 minutes), `state` (the `state` didn't match, e.g. after starting a second sign-in in another tab), `denied` (cancelled at the provider), `provider` (the provider refused the code or the profile request, e.g. because the client secret is wrong; the server log has the provider's error code) or `unavailable` (sign-in is off, or the database is down). A callback URL that doesn't match the OAuth app's is reported by the provider itself, before it sends the browser back.
+
+**Setting it up.** Sign-in needs the OAuth apps you create yourself at GitHub and Google; one provider is enough.
+
+1. Start a database and set `DATABASE_URL` ([Database](#database)); Docker Compose sets it itself.
+2. In `backend/.env`, set `SECRET_KEY` (`python -c "import secrets; print(secrets.token_hex(32))"`) and `PUBLIC_URL`: `http://localhost:5173` when you use the Vite dev server, which also proxies the callback to Flask, or `http://localhost:5001` for Flask alone or `docker compose up`. Open the app at exactly that address: the cookie belongs to its host, so a sign-in started at `127.0.0.1` and finished at `localhost` fails with `auth_error=expired`.
+3. **GitHub:** at [github.com/settings/developers](https://github.com/settings/developers) → OAuth Apps → New OAuth App. An OAuth App has a single callback URL, so create two: one for development, with homepage `http://localhost:5173` and callback URL `http://localhost:5173/api/auth/github/callback` (`5001` instead if that is your `PUBLIC_URL`), and one for production, with `https://YOUR_SITE` and `https://YOUR_SITE/api/auth/github/callback`. Generate a client secret, and put the development app's id and secret in `GITHUB_OAUTH_CLIENT_ID` and `GITHUB_OAUTH_CLIENT_SECRET`.
+4. **Google:** in the Google Cloud console, set up the OAuth consent screen (user type External, scopes `openid` and `profile`), then create an OAuth client ID of type "Web application". One client can list every redirect URI, so add `http://localhost:5173/api/auth/google/callback` and `https://YOUR_SITE/api/auth/google/callback` (and `http://localhost:5001/api/auth/google/callback` to sign in without Vite). Put its id and secret in `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET`. While the consent screen is in testing, only the test users you list can sign in.
+5. Restart the server. `curl http://localhost:5001/api/me` should show `"accounts_enabled": true` and your providers, and opening `PUBLIC_URL/api/auth/github/login` (or `google`) in a browser signs you in and returns to the home page.
+
+The server checks these settings when it starts and refuses to start with a clear message if they don't fit together, e.g. a provider without `DATABASE_URL` or with a `SECRET_KEY` shorter than 32 characters, half of a client id and secret pair, or a `PUBLIC_URL` with a path. Without an OAuth app sign-in is off and only a half-set id and secret pair is refused. For the production server, see [the deployment guide](docs/deploy-ec2.md#sign-in-optional): there the compose file sets `PUBLIC_URL` to `https://SITE_ADDRESS`.
 
 ## Retrieval and Evaluation
 
@@ -355,9 +391,14 @@ Both call the same `tools.py` code.
 | `GET /api/publication/{id}` | Publication details and its most-cited references (OpenAlex ID or DOI) |
 | `GET /api/publication/{id}/analyze` | LLM reading notes for a publication, from its abstract |
 | `POST /api/process-query` | Structured query analysis without searching |
+| `GET /api/me` | Whether sign-in is available (`accounts_enabled`, `providers`), the signed-in `user` or `null`, and their `csrf_token` ([Accounts](#accounts)) |
+| `DELETE /api/me` | Delete the signed-in account and everything stored for it (CSRF token required) |
+| `GET /api/auth/{github,google}/login?next=/path` | Start signing in: a redirect to the provider |
+| `GET /api/auth/{github,google}/callback` | Where the provider sends the browser back; redirects to `PUBLIC_URL` + `next`, or to `/?auth_error=<reason>` |
+| `POST /api/auth/logout` | Sign out in this browser (CSRF token required when signed in) |
 | `GET /api/health_check` | Health, request stats and usage. Also checks that the LLM provider accepts the API key (free, at most every 5 minutes) and, with `DATABASE_URL` set, that the database answers (`checks.db`, [Database](#database)); answers `503` with `"status": "unhealthy"` if either fails, e.g. when the key has expired |
 
-Errors return a JSON body with `status: "error"` and a `message`. LLM or OpenAlex failures return `502`, unknown publications and GET requests to unknown `/api/...` paths `404` (a POST, PUT or DELETE to an unknown path gets `405`), invalid input `400` or `422`, and a usage limit `429` with a `Retry-After` header, plus `retry_after` (seconds) and `code: "rate_limited"` in the body. When 6 agent searches are already running, the agent endpoints answer `503` with `code: "busy"`, `retry_after: 30` and `Retry-After: 30`.
+Errors return a JSON body with `status: "error"` and a `message`. LLM or OpenAlex failures return `502`, unknown publications and GET requests to unknown `/api/...` paths `404` (a POST, PUT or DELETE to an unknown path gets `405`), invalid input `400` or `422`, and a usage limit `429` with a `Retry-After` header, plus `retry_after` (seconds) and `code: "rate_limited"` in the body. When 6 agent searches are already running, the agent endpoints answer `503` with `code: "busy"`, `retry_after: 30` and `Retry-After: 30`. The account endpoints' errors also carry a `code`: `401` `unauthenticated`, `403` `csrf`, and `503` `accounts_disabled` or `unavailable` (the database is down). A request body over 2 MB gets `413` with `code: "too_large"`. JSON API responses are sent with `Cache-Control: no-store`.
 
 ## Testing
 
@@ -367,13 +408,14 @@ pytest                      # backend
 npm --prefix web test       # frontend (after npm --prefix web ci)
 ```
 
-The 260 backend tests run offline in under 2 seconds. Fake LLM, OpenAlex and reranker clients stand in for the real services. The tests don't use the LLM or OpenAlex keys in `backend/.env`, and they point the LLM at a closed local port, so they never spend API credit. The 247 frontend tests (Vitest and React Testing Library) run in jsdom against a stubbed `fetch`, in about 5 seconds. The tests cover:
+The 411 backend tests run offline in under 2 seconds. Fake LLM, OpenAlex, reranker and OAuth clients stand in for the real services. The tests don't use the LLM or OpenAlex keys in `backend/.env`, and they point the LLM at a closed local port, so they never spend API credit. The 247 frontend tests (Vitest and React Testing Library) run in jsdom against a stubbed `fetch`, in about 5 seconds. The tests cover:
 
 - retrieval: semantic search, keyword query fusion, duplicate merging, filters, reranking, the citation prior, citation expansion, strategy defaults, OpenAlex budget errors and timeouts, OpenAlex request errors that never show the API key
 - the evaluation metrics
 - the health check's API key check: caching, rejected keys, inconclusive failures
 - the database: URL handling (never quoting the password), every table, cascading deletes, the composite foreign keys and the unique and CHECK constraints, migrating up and down (and that the migrations match the models), migrating at startup, and the health check's database check
-- the API routes: JSON `404` for GET requests to unknown `/api` paths, the `Allow` header on `405`, a usage limit on every endpoint that spends API credit
+- sign-in: the OAuth flow for GitHub and Google (the redirect's parameters, `state`, PKCE, the callback's failure cases, a callback that can't be replayed, safe redirects after sign-in), the session cookie's name and flags on http and https, the CSRF token and `Origin` checks, `/api/me`, signing out (a request still running at the time can't undo it), deleting an account with everything in it, avatar and profile cleanup, the account settings checks, and logs that never show codes, tokens or secrets
+- the API routes: JSON `404` for GET requests to unknown `/api` paths, the `Allow` header on `405`, JSON `413` for bodies over 2 MB, `Cache-Control: no-store` on JSON API responses, a usage limit on every endpoint that spends API credit
 - serving the frontend: the HTML shell with its Content-Security-Policy for client-side routes and any other URL that resolves to `index.html`, long-lived caching of hashed assets, `404` for missing files, `301` redirects from the `.html` page URLs that keep the query string
 - the web app: formatting and citation export, URL parameters, browser storage, the API client, reading the agent's event stream (frames and characters split across chunks), the search form (including IME input), scroll restoration, the live agent timeline, and the home, results, paper and saved pages
 - tool schemas and argument validation
@@ -407,6 +449,8 @@ backend/
 ├── research_analyzer.py   # LLM analysis of publications
 ├── openalex_client.py     # OpenAlex API client
 ├── usage_limits.py        # Per-client and daily limits for public deployments
+├── auth.py                # Accounts: session, CSRF, /api/me and /api/auth/*
+├── oauth.py               # Sign-in with GitHub and Google (OAuth 2.0 with PKCE)
 ├── database.py            # Database connection, transactions, migrations at startup
 ├── models.py              # Database tables (SQLAlchemy)
 ├── alembic.ini            # Alembic configuration
@@ -455,7 +499,7 @@ To use the image as an MCP server over stdio, e.g. in Claude Desktop, have the h
 
 **Public server on AWS EC2.** [docs/deploy-ec2.md](docs/deploy-ec2.md) walks through a ~US$17/month setup: one t4g.small instance running the Docker Compose stack behind Caddy, which gets HTTPS certificates automatically and requires a token for `/mcp`. For a public deployment the app enforces usage limits on every endpoint that spends API credit (per client per hour and per day site-wide, HTTP 429 with `Retry-After` when exceeded), so a public link can't run up your bill.
 
-**CI/CD.** A GitHub Actions workflow (`.github/workflows/ci.yml`) runs on every pull request and push to `main`. It checks the database migrations against the models and runs the backend tests on PostgreSQL; typechecks, lints, tests and builds the frontend; and builds the Docker image and checks that the app in it serves the frontend and the API, that the agent's event stream passes through the production Caddyfile uncompressed, one event at a time, that the agent starts no further LLM call after the client disconnects, and that the app migrates a PostgreSQL database when it starts. After all three pass on `main`, it deploys that commit to the server over SSH and checks the live site's health endpoint. The workflow's SSH key can only run `deploy/ci-deploy.sh`, which deploys nothing but commits of `main`. Deployment is off until you set it up ([guide, section 7](docs/deploy-ec2.md#7-automatic-deployment-cicd)).
+**CI/CD.** A GitHub Actions workflow (`.github/workflows/ci.yml`) runs on every pull request and push to `main`. It checks the database migrations against the models and runs the backend tests on PostgreSQL; typechecks, lints, tests and builds the frontend; and builds the Docker image and checks that the app in it serves the frontend and the API, that the agent's event stream passes through the production Caddyfile uncompressed, one event at a time, that the agent starts no further LLM call after the client disconnects, that the app migrates a PostgreSQL database when it starts, and that with an OAuth app configured it starts a GitHub sign-in with `state` and PKCE (without contacting GitHub). After all three pass on `main`, it deploys that commit to the server over SSH and checks the live site's health endpoint. The workflow's SSH key can only run `deploy/ci-deploy.sh`, which deploys nothing but commits of `main`. Deployment is off until you set it up ([guide, section 7](docs/deploy-ec2.md#7-automatic-deployment-cicd)).
 
 Without Docker, run the app under gunicorn bound to the loopback interface (`gunicorn --chdir backend --threads 16 --timeout 180 --graceful-timeout 30 -b 127.0.0.1:5001 wsgi:app`) and put Nginx in front of it. Flask serves the built frontend as well as the API, so Nginx proxies every path to it, with buffering and gzip turned off for the agent's event stream (`/api/agent-search/stream`); `config/nginx.conf` is an example. The frontend calls the same-origin path `/api`, so it works unchanged behind the proxy.
 
@@ -466,7 +510,7 @@ Without Docker, run the app under gunicorn bound to the loopback interface (`gun
 - **OpenAlex bills every search.** A pipeline search makes 2 requests (10 with `multi_query`); the free daily budget with an API key covers about 900 searches. Semantic search is also limited to 1 request per second. OpenAlex data has errors too: the LoRA paper is stored under the wrong title, and DDPM has another paper's abstract.
 - **Agent reasons are free text.** Paper IDs are grounded, but a reason can still contain small inaccuracies.
 - **Non-OpenAI providers.** The JSON-mode fallback is unit-tested but has not yet been run against a non-OpenAI provider.
-- **No accounts yet.** The database schema for sign-in, saved papers, collections, search history and agent answers is in place, but no endpoint uses it yet, so saved papers and recent searches stay in the browser.
+- **Accounts are server-side only so far.** The server can sign people in with GitHub or Google ([Accounts](#accounts)), but the web app doesn't offer sign-in yet, and no endpoint uses the tables for saved papers, collections, search history and agent answers, so saved papers and recent searches stay in the browser.
 
 ## Troubleshooting
 

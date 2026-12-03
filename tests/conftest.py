@@ -1,5 +1,6 @@
 """
-Test doubles for the LLM and OpenAlex, so tests run offline and deterministically.
+Test doubles for the LLM, OpenAlex and the OAuth providers, so tests run offline and
+deterministically.
 """
 import os
 # Tests never use the keys and account settings in backend/.env and can never reach a paid API:
@@ -24,7 +25,8 @@ from sqlalchemy import text
 from sqlalchemy.engine import make_url
 
 from database import Database, normalize_url
-from models import Base
+from models import Base, User
+from oauth import OAuthError, build_providers
 from openalex_client import OpenAlexResponse
 
 
@@ -203,3 +205,73 @@ def database(tmp_path):
     yield db
     drop_tables(db)  # Leaves the database as empty as a new one, ready for a migration
     db.engine.dispose()
+
+
+# -- accounts ----------------------------------------------------------------
+
+GITHUB_USER_URL = "https://api.github.com/user"
+GOOGLE_USER_URL = "https://openidconnect.googleapis.com/v1/userinfo"
+# The CSRF token sign_in() puts in the session; send it with a signed-in write
+CSRF = {"X-CSRF-Token": "csrf-test"}
+
+
+class FakeOAuthHTTP:
+    """
+    Stands in for oauth.OAuthHTTP: post_form (the token endpoint) returns `token`, or raises it if
+    it is an exception; get_json returns users[url]. Records every call as (method, url, data or token).
+    """
+
+    def __init__(self, token=None, users: Optional[Dict] = None):
+        self.token = token if token is not None else {"access_token": "gho_fake-access-token", "token_type": "bearer"}
+        self.users = users if users is not None else {
+            GITHUB_USER_URL: {"id": 1, "login": "ada", "name": "Ada Lovelace",
+                              "avatar_url": "https://avatars.githubusercontent.com/u/1?v=4"},
+            GOOGLE_USER_URL: {"sub": "1", "name": "Ada Lovelace",
+                              "picture": "https://lh3.googleusercontent.com/a/ada=s96-c"},
+        }
+        self.calls: List = []
+
+    def post_form(self, url: str, data: Dict) -> Dict:
+        self.calls.append(("POST", url, dict(data)))
+        if isinstance(self.token, Exception):
+            raise self.token
+        return self.token
+
+    def get_json(self, url: str, token: str) -> Dict:
+        self.calls.append(("GET", url, token))
+        user = self.users.get(url)
+        if isinstance(user, Exception):
+            raise user
+        if user is None:
+            raise OAuthError(f"no fake profile for {url}")
+        return user
+
+
+@pytest.fixture
+def accounts(monkeypatch, database):
+    """Sign-in turned on, with both providers faked, the test database and a secret key"""
+    import api_server
+    import auth
+    state = auth.AccountsState(database, build_providers("gh-id", "gh-secret", "g-id", "g-secret"),
+                               "http://localhost:5001", FakeOAuthHTTP())
+    monkeypatch.setitem(api_server.app.extensions, "litfinder_accounts", state)
+    monkeypatch.setitem(api_server.app.config, "SECRET_KEY", "t" * 40)
+    return state
+
+
+def sign_in(client, database: Database, name: str = "Ada", provider: str = "github", subject: str = "1") -> int:
+    """
+    Create a user and sign the test client in as them, with the CSRF token "csrf-test". This goes
+    through the test client's session_transaction, so the app itself has no way in without OAuth.
+    """
+    with database.session() as session:
+        user = User(provider=provider, provider_subject=subject, display_name=name,
+                    login=name.lower() if provider == "github" else None)
+        session.add(user)
+        session.flush()
+        user_id = user.id
+    with client.session_transaction() as session:
+        session["uid"] = user_id
+        session["csrf"] = "csrf-test"
+        session.permanent = True
+    return user_id

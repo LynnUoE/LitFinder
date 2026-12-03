@@ -25,6 +25,8 @@ services:
       USAGE_LIMITS: "true"  # Per-client and daily limits on costly endpoints (LIMIT_* in backend/.env)
       TRUST_PROXY: "true"   # Client IPs come from Caddy's X-Forwarded-For
       CORS_ORIGINS: ""      # Only the bundled frontend (same origin) may call the API
+      # The site's address: OAuth callbacks, the __Host- session cookie, the Origin of signed-in writes
+      PUBLIC_URL: https://${SITE_ADDRESS:?Set SITE_ADDRESS in deploy/.env}
     logging: *logging
 
   mcp:

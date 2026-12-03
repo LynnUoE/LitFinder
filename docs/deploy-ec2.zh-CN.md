@@ -28,7 +28,7 @@
 |---|---|
 | 用量限制（`backend/usage_limits.py`） | 每个会产生费用的接口都有"每个访客每小时"和"全站每天"两级上限；超过任意一个，接口返回 HTTP 429，并带上 `Retry-After` |
 | `deploy/Caddyfile` | HTTPS、HTTP 自动跳转 HTTPS、安全响应头；`/mcp` 要求 `Authorization: Bearer <MCP_TOKEN>` |
-| `deploy/docker-compose.prod.yml` | 加入 Caddy；取消应用对外暴露的端口；要求设置数据库密码；开启用量限制；信任 Caddy 传来的 `X-Forwarded-For`；禁止跨域调用 API；日志轮转 |
+| `deploy/docker-compose.prod.yml` | 加入 Caddy；取消应用对外暴露的端口；要求设置数据库密码；开启用量限制；信任 Caddy 传来的 `X-Forwarded-For`；禁止跨域调用 API；为登录把 `PUBLIC_URL` 设为 `https://SITE_ADDRESS`；日志轮转 |
 | `deploy/setup-server.sh` | 服务器一次性初始化：swap、从 Docker 官方 apt 源安装 Docker、防火墙、自动安全更新 |
 | `deploy/deploy.sh` | 先检查配置文件、备份数据库，再构建并启动所有服务；也可以带上正确的配置文件执行任意 `docker compose` 命令 |
 | `deploy/ci-deploy.sh` | 由 CI/CD workflow 通过 SSH 调用：把服务器更新到 `main` 上的某个提交，再执行 `deploy.sh` |
@@ -148,6 +148,29 @@ cp deploy/.env.example deploy/.env && nano deploy/.env && chmod 600 deploy/.env
 deploy/deploy.sh
 ```
 
+### 登录（可选）
+
+不登录也能检索，所以这一步可以跳过，以后随时再加。要让用户用 GitHub 或 Google 登录（保存哪些数据见 README 的[账号](../README.zh-CN.md#账号)一节），为你的地址创建 OAuth 应用；配置一个服务商就够了：
+
+- **GitHub：** 打开 [github.com/settings/developers](https://github.com/settings/developers) → OAuth Apps → New OAuth App，主页地址填 `https://你的地址`，回调地址（Authorization callback URL）填 `https://你的地址/api/auth/github/callback`。一个 OAuth App 只能登记一个回调地址，所以它要和本地开发用的应用分开。生成 client secret。
+- **Google：** 在 Google Cloud 控制台配置 OAuth 同意屏幕（用户类型选“外部”，scope 选 `openid` 和 `profile`），再创建类型为“Web 应用”的 OAuth 客户端 ID，授权重定向 URI 填 `https://你的地址/api/auth/google/callback`。本地开发用的客户端也可以直接加上这个 URI。同意屏幕处于测试状态时，只有你添加的测试用户能登录。
+
+然后在 `backend/.env` 中填写用于给会话 cookie 签名的 `SECRET_KEY`，以及每个服务商的 id 和 secret：
+
+```bash
+openssl rand -hex 32   # SECRET_KEY
+```
+
+```
+SECRET_KEY=...
+GITHUB_OAUTH_CLIENT_ID=...
+GITHUB_OAUTH_CLIENT_SECRET=...
+GOOGLE_OAUTH_CLIENT_ID=...
+GOOGLE_OAUTH_CLIENT_SECRET=...
+```
+
+`PUBLIC_URL` 保持原样即可：生产环境的 compose 文件会用 `https://SITE_ADDRESS` 覆盖它，所以与上面的回调地址一致，会话 cookie 是 `__Host-litfinder_session`（Secure、HttpOnly、SameSite=Lax）。如果某个服务商的 id 和 secret 只填了一个，或者配置了服务商但 `SECRET_KEY` 不足 32 个字符，`deploy/deploy.sh` 会拒绝启动任何服务。填好后再执行一次 `deploy/deploy.sh`，让应用读取新的配置。
+
 ## 5. 检查
 
 健康检查应该返回 `"status": "healthy"`、`checks` 下的 `"llm": {"status": "ok"}` 和 `"db": {"status": "ok"}`，以及当天的用量。如果 LLM 服务商不接受 API key（填错或过期），或者数据库没有响应，它会返回 503 和 `"status": "unhealthy"`，`deploy/deploy.sh ps` 里 web 容器也会显示 unhealthy：
@@ -157,6 +180,12 @@ curl https://你的地址/api/health_check
 ```
 
 - 用浏览器打开 `https://你的地址`，做一次检索。
+- 如果配置了登录，`/api/me` 会显示 `"accounts_enabled": true` 和你配置的服务商。在浏览器中打开 `https://你的地址/api/auth/github/login`（或 `google`）登录一次；登录后回到首页，在同一个浏览器里访问 `/api/me` 会在 `user` 中显示你的账号：
+
+```bash
+curl https://你的地址/api/me
+```
+
 - 不带 token 访问 `/mcp` 应该返回 401：
 
 ```bash
@@ -190,7 +219,7 @@ claude mcp add --transport http litfinder-cloud https://你的地址/mcp --heade
 - SSH 只接受密钥登录（EC2 上 Ubuntu 的默认设置）。如果你的 IP 变了，要更新安全组里的 SSH 规则。
 - `backend/.env` 和 `deploy/.env` 已被 git 忽略，永远不要提交。怀疑泄露时立即更换 API key。
 - 防火墙（ufw）只放行 SSH、HTTP、HTTPS。Docker 对外发布的端口会绕过 ufw，所以生产配置只发布 Caddy 的端口。数据库完全不发布端口。
-- 应用没有用户账号体系。用量上限封顶了任何人能花掉的钱，但在上限之内，任何人都可以使用这个演示。
+- 登录是可选的。开启后，登录使用带 PKCE 的 OAuth，会话 cookie 带 `__Host-` 前缀并设置 Secure、HttpOnly 和 SameSite=Lax，登录用户的写操作需要 CSRF token 且必须来自本站的 `Origin`，邮箱和服务商的 token 都不会保存。用量上限对所有人生效，无论是否登录：它封顶了任何人能花掉的钱，但在上限之内，任何人都可以使用这个演示。
 
 ## 7. 自动部署（CI/CD）
 
@@ -199,7 +228,7 @@ claude mcp add --transport http litfinder-cloud https://你的地址/mcp --heade
 | Job | 作用 |
 |---|---|
 | `test` | 检查数据库迁移与模型是否一致，然后在 PostgreSQL 上运行离线测试 |
-| `docker` | 构建生产镜像，并检查应用在没有数据库和有数据库时都能在镜像里启动 |
+| `docker` | 构建生产镜像，并检查应用在没有数据库和有数据库时都能在镜像里启动，以及使用占位的 GitHub 应用时能带着 `state` 和 PKCE 发起登录 |
 | `deploy` | 只在 `main` 上、前两个 job 通过后运行：通过 SSH 连接服务器，服务器快进到这个提交并执行 `deploy/deploy.sh`；然后检查线上站点的 `/api/health_check` |
 
 也就是说，合并一个 pull request 就会更新线上站点，而测试不通过或镜像构建失败的提交不会被部署。`deploy` 默认跳过，按下面的步骤开启：
@@ -238,5 +267,8 @@ ssh -i ~/.ssh/litfinder.pem ubuntu@YOUR_ADDRESS 'rm ~/.ssh/github_actions'   # �
 | 构建被中断或服务器卡死 | 内存不足：用 `swapon --show` 确认 swap 已开启 |
 | `web` 不停重启 | 查看 `deploy/deploy.sh logs web`，通常是 `backend/.env` 缺少 `OPENAI_API_KEY`，或者启动时数据库出错（`deploy/deploy.sh logs db`） |
 | `deploy/deploy.sh` 提示 `POSTGRES_PASSWORD in deploy/.env must be 24+ letters and digits` | 在第一次创建数据库之前补上：`echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)" >> deploy/.env` |
+| `deploy/deploy.sh` 提示 `SITE_ADDRESS in deploy/.env must be a single address such as litfinder.example.com when sign-in is enabled` | 开启登录后，应用的 `PUBLIC_URL` 就是 `https://SITE_ADDRESS`，所以要把 `SITE_ADDRESS` 设成单纯的地址，例如 `litfinder.example.com` 或 `3-14-15-92.sslip.io`，不要带 `https://`、路径或第二个域名 |
+| `deploy/deploy.sh` 提示 `SECRET_KEY in backend/.env must be at least 32 characters when sign-in is enabled` | `backend/.env` 里配置了 OAuth 应用：用 `echo "SECRET_KEY=$(openssl rand -hex 32)" >> backend/.env` 加上，或删掉 OAuth 相关的行 |
+| 登录后回到站点时带着 `?auth_error=provider` | GitHub 或 Google 拒绝了授权码，通常是 client secret 不对；`deploy/deploy.sh logs web` 里有服务商返回的错误码 |
 | 健康检查返回 503 且 `"db": {"status": "error"}` | 数据库容器没在运行，或拒绝了应用的密码：`deploy/deploy.sh ps` 和 `deploy/deploy.sh logs db` |
 | 提示 "The public demo has used today's ..." | 达到了每日上限，UTC 零点重置，或调高 `LIMIT_*` |

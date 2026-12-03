@@ -28,7 +28,7 @@ What the production setup adds (`deploy/`):
 |---|---|
 | Usage limits (`backend/usage_limits.py`) | Each costly endpoint has a per-client hourly limit and a site-wide daily limit; over either, the API answers HTTP 429 with `Retry-After` |
 | `deploy/Caddyfile` | HTTPS, HTTP→HTTPS redirect, security headers; `/mcp` requires `Authorization: Bearer <MCP_TOKEN>` |
-| `deploy/docker-compose.prod.yml` | Adds Caddy, removes the app's published ports, requires a database password, turns on the limits, trusts Caddy's `X-Forwarded-For`, disables cross-origin API calls, rotates logs |
+| `deploy/docker-compose.prod.yml` | Adds Caddy, removes the app's published ports, requires a database password, turns on the limits, trusts Caddy's `X-Forwarded-For`, disables cross-origin API calls, sets `PUBLIC_URL` to `https://SITE_ADDRESS` for sign-in, rotates logs |
 | `deploy/setup-server.sh` | One-time server setup: swap, Docker from Docker's apt repository, firewall, automatic security updates |
 | `deploy/deploy.sh` | Checks the config files, backs up the database, then builds and starts everything; also runs any other `docker compose` command with the right files |
 | `deploy/ci-deploy.sh` | Run by the CI/CD workflow over SSH: updates the server to a commit of `main` and runs `deploy.sh` |
@@ -148,6 +148,29 @@ Build and start. The first build on the instance takes about 10-15 minutes for t
 deploy/deploy.sh
 ```
 
+### Sign-in (optional)
+
+Searching works without accounts, so you can skip this and add it at any time. To let people sign in with GitHub or Google (the README's [Accounts](../README.md#accounts) section says what is stored), create OAuth apps for your address; one provider is enough:
+
+- **GitHub:** at [github.com/settings/developers](https://github.com/settings/developers) → OAuth Apps → New OAuth App, with homepage URL `https://YOUR_ADDRESS` and authorization callback URL `https://YOUR_ADDRESS/api/auth/github/callback`. An OAuth App has a single callback URL, so keep this one separate from the app you use for local development. Generate a client secret.
+- **Google:** in the Google Cloud console, set up the OAuth consent screen (user type External, scopes `openid` and `profile`), then create an OAuth client ID of type "Web application" with the authorized redirect URI `https://YOUR_ADDRESS/api/auth/google/callback`. The client you use for local development can simply list this URI too. While the consent screen is in testing, only the test users you list can sign in.
+
+Then fill in, in `backend/.env`, a `SECRET_KEY`, which signs the session cookie, and the id and secret of each provider you set up:
+
+```bash
+openssl rand -hex 32   # SECRET_KEY
+```
+
+```
+SECRET_KEY=...
+GITHUB_OAUTH_CLIENT_ID=...
+GITHUB_OAUTH_CLIENT_SECRET=...
+GOOGLE_OAUTH_CLIENT_ID=...
+GOOGLE_OAUTH_CLIENT_SECRET=...
+```
+
+Leave `PUBLIC_URL` as it is: the production compose file overrides it with `https://SITE_ADDRESS`, so the callbacks above match, and the session cookie is `__Host-litfinder_session` (Secure, HttpOnly, SameSite=Lax). `deploy/deploy.sh` refuses to start anything if only one half of a provider's id and secret is set, or if `SECRET_KEY` is shorter than 32 characters while a provider is set. After filling them in, run `deploy/deploy.sh` again so the app picks them up.
+
 ## 5. Check it
 
 The health check should report `"status": "healthy"`, `"llm": {"status": "ok"}` and `"db": {"status": "ok"}` under `checks`, and today's usage. If the LLM provider rejects the API key (wrong or expired) or the database doesn't answer, it answers 503 with `"status": "unhealthy"`, and `deploy/deploy.sh ps` shows the web container as unhealthy:
@@ -157,6 +180,12 @@ curl https://YOUR_ADDRESS/api/health_check
 ```
 
 - Open `https://YOUR_ADDRESS` in a browser and run a search.
+- If you set up sign-in, `/api/me` shows `"accounts_enabled": true` and your providers. Open `https://YOUR_ADDRESS/api/auth/github/login` (or `google`) in a browser to sign in once; it returns to the home page, and `/api/me` in the same browser then shows you as `user`:
+
+```bash
+curl https://YOUR_ADDRESS/api/me
+```
+
 - Without the token, `/mcp` answers 401:
 
 ```bash
@@ -190,7 +219,7 @@ claude mcp add --transport http litfinder-cloud https://YOUR_ADDRESS/mcp --heade
 - SSH accepts keys only (Ubuntu's default on EC2). If your IP changes, update the security group's SSH rule.
 - `backend/.env` and `deploy/.env` are ignored by git; never commit them. Rotate the API keys if you think they leaked.
 - The firewall (ufw) allows only SSH, HTTP and HTTPS. Docker-published ports bypass ufw, which is why the production compose file publishes only Caddy's. The database publishes no port at all.
-- The app has no user accounts. The usage limits cap what anyone can spend, but anyone can use the demo up to them.
+- Sign-in is optional. With it, sign-in uses OAuth with PKCE, the session cookie is `__Host-` prefixed, Secure, HttpOnly and SameSite=Lax, signed-in writes need a CSRF token and this site's `Origin`, and neither email addresses nor provider tokens are stored. The usage limits apply to everyone, signed in or not: they cap what anyone can spend, but anyone can use the demo up to them.
 
 ## 7. Automatic deployment (CI/CD)
 
@@ -199,7 +228,7 @@ claude mcp add --transport http litfinder-cloud https://YOUR_ADDRESS/mcp --heade
 | Job | What it does |
 |---|---|
 | `test` | Checks the database migrations against the models, then runs the offline test suite on PostgreSQL |
-| `docker` | Builds the production image and checks that the app starts in it, without a database and with one |
+| `docker` | Builds the production image and checks that the app starts in it, without a database and with one, and that sign-in with a placeholder GitHub app starts with `state` and PKCE |
 | `deploy` | On `main` only, after the other two pass: connects to the server over SSH, which fast-forwards to the commit and runs `deploy/deploy.sh`; then checks `/api/health_check` on the live site |
 
 So merging a pull request updates the site, and a commit that fails the tests or doesn't build is never deployed. The `deploy` job is skipped until you turn it on:
@@ -238,5 +267,8 @@ To pause automatic deployment, run `gh variable set DEPLOY_ENABLED --body false`
 | The build is killed or the instance freezes | Out of memory: check that swap is on with `swapon --show` |
 | `web` keeps restarting | Check `deploy/deploy.sh logs web`, usually a missing `OPENAI_API_KEY` in `backend/.env`, or a database error at startup (`deploy/deploy.sh logs db`) |
 | `deploy/deploy.sh` says `POSTGRES_PASSWORD in deploy/.env must be 24+ letters and digits` | Add one before the database is first created: `echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)" >> deploy/.env` |
+| `deploy/deploy.sh` says `SITE_ADDRESS in deploy/.env must be a single address such as litfinder.example.com when sign-in is enabled` | With sign-in on, the app's `PUBLIC_URL` is `https://SITE_ADDRESS`, so set `SITE_ADDRESS` to the bare address, e.g. `litfinder.example.com` or `3-14-15-92.sslip.io`, without `https://`, a path or a second name |
+| `deploy/deploy.sh` says `SECRET_KEY in backend/.env must be at least 32 characters when sign-in is enabled` | An OAuth app is set in `backend/.env`: add one with `echo "SECRET_KEY=$(openssl rand -hex 32)" >> backend/.env`, or remove the OAuth lines |
+| Sign-in returns to the site with `?auth_error=provider` | GitHub or Google refused the code, usually because the client secret is wrong; `deploy/deploy.sh logs web` has the provider's error code |
 | The health check answers 503 with `"db": {"status": "error"}` | The database container is down or rejects the app's password: `deploy/deploy.sh ps` and `deploy/deploy.sh logs db` |
 | "The public demo has used today's ..." | The daily limit was reached; it resets at 00:00 UTC, or raise `LIMIT_*` |

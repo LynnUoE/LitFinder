@@ -57,6 +57,8 @@ python backend/api_server.py
 
 打开 http://localhost:5001 ，用自然语言描述你要找的内容；把搜索框从 **Search** 切换到 **Agent** 即可体验 Agent 检索。Flask 同时提供构建好的前端（`web/dist`）和 API，本地运行不需要其他服务器。开发界面时，在 Flask 服务器之外再运行 `npm --prefix web run dev`，然后打开 http://localhost:5173 ：每次修改都会自动刷新，`/api` 请求会被代理到 http://127.0.0.1:5001 上的 Flask。要使用本机其他端口上的后端，设置 `API_TARGET`，例如 `API_TARGET=http://127.0.0.1:5002 npm --prefix web run dev`。
 
+检索永远不需要账号。GitHub 或 Google 登录是可选功能，默认关闭；要开启它，先启动数据库（`docker compose up -d db`），再设置 `DATABASE_URL`、`SECRET_KEY`、`PUBLIC_URL`，以及至少一个 OAuth 应用的 id 和 secret（[账号](#账号)）。
+
 ### 配置
 
 在 `backend/.env` 中设置：
@@ -80,6 +82,10 @@ python backend/api_server.py
 | `RESEARCHER_EMAIL` | `research@example.com` | 发给 OpenAlex 的联系邮箱 |
 | `STATIC_FOLDER` | `../web/dist` | Flask 提供的前端构建目录，相对于 `backend/` |
 | `DATABASE_URL` | 无 | PostgreSQL 连接地址，例如 `postgresql://litfinder:litfinder@localhost:5432/litfinder`；可选（[数据库](#数据库)）。Docker Compose 会自动设置 |
+| `SECRET_KEY` | 无 | 为会话 cookie 签名。开启登录时必填，至少 32 个字符（[账号](#账号)） |
+| `PUBLIC_URL` | `http://localhost:5001` | 你在浏览器中打开应用的地址，格式为 `scheme://host[:port]`，不带路径：OAuth 回调地址是 `{PUBLIC_URL}/api/auth/<provider>/callback`，登录用户的写操作也必须来自这个源。使用 Vite 开发服务器时为 `http://localhost:5173`；只有 localhost 允许用 `http`。生产环境的 compose 文件会自动设置 |
+| `GITHUB_OAUTH_CLIENT_ID`、`GITHUB_OAUTH_CLIENT_SECRET` | 无 | 用于 GitHub 登录的 GitHub OAuth App。与 MCP 工具使用的 `GITHUB_TOKEN`、`GITHUB_REPO` 无关 |
+| `GOOGLE_OAUTH_CLIENT_ID`、`GOOGLE_OAUTH_CLIENT_SECRET` | 无 | 用于 Google 登录的 Google OAuth 客户端，类型为“Web 应用” |
 | `PORT` | `5001` | API 端口（macOS 的隔空播放接收器占用了 5000） |
 
 ### 数据库
@@ -107,6 +113,36 @@ alembic -c backend/alembic.ini upgrade head && alembic -c backend/alembic.ini ch
 ```
 
 **健康检查。** `GET /api/health_check` 在 `checks.db` 中报告数据库状态：`{"status": "ok"}`；未设置 `DATABASE_URL` 时为 `{"status": "not_configured"}`；连不上时为 `{"status": "error", "message": "The database is unreachable"}`，此时接口返回 `503` 和 `"status": "unhealthy"`。它最多每 10 秒查询一次数据库，连接 2 秒无响应即放弃；出错原因只写入服务器日志，日志中不会出现密码。应用发出的查询超过 5 秒会被终止（`statement_timeout`），迁移不受此限制。
+
+### 账号
+
+登录是可选的：不登录也能正常使用检索、Agent 检索和论文页面。配置了数据库、`SECRET_KEY` 和至少一个 OAuth 应用后，服务器支持用 GitHub 或 Google 登录，`GET /api/me` 告诉前端能否登录、当前登录的是谁，以及该用户的 CSRF token。没有这些配置时，`/api/me` 返回 `"accounts_enabled": false`，服务器不保存任何账号数据。Web 应用目前还没有登录入口，所以收藏的论文和最近的检索暂时仍保存在浏览器中。
+
+**登录流程。** `/api/auth/<github|google>/login` 带着随机的 `state` 和 PKCE challenge（S256）把浏览器重定向到服务商，两者都与这个浏览器的会话 cookie 绑定；服务商再把浏览器送回 `/api/auth/<provider>/callback`。随后服务器用 client secret 和 PKCE verifier 兑换授权码，读取一次用户的公开资料，然后丢弃服务商的 token。GitHub 不申请任何 scope（只读公开资料），Google 只申请 `openid profile`；不申请邮箱。
+
+- **保存的内容：** 服务商、服务商为该账号分配的 id、显示名称、GitHub 用户名、头像地址（只保留 GitHub 或 Google 头像域名下的地址），以及注册和最近登录时间。**不保存：** 邮箱、密码和服务商的 token。
+- **GitHub 登录和 Google 登录是两个独立的账号**，即使是同一个人也不会合并；账号从不按邮箱关联。
+- **会话**使用 Flask 的签名 cookie，登录后 14 天内有效。从未发起登录的访客不会收到 cookie。cookie 的名称和属性取决于 `PUBLIC_URL`：
+
+  | `PUBLIC_URL` | Cookie | 属性 |
+  |---|---|---|
+  | `http://localhost:…`（开发环境） | `litfinder_session` | `HttpOnly; SameSite=Lax; Path=/` |
+  | `https://…`（生产环境） | `__Host-litfinder_session` | `Secure; HttpOnly; SameSite=Lax; Path=/`，不设 `Domain` |
+
+  带 `__Host-` 前缀时，浏览器只接受来自这个主机、经由 https 设置的该 cookie，所以其他主机（比如另一个 `*.sslip.io` 域名）无法设置它。使用 `SameSite=Lax`（而不是 `Strict`），cookie 才能随服务商的重定向一起回来。
+- **登录用户的写操作**（`POST /api/auth/logout`、`DELETE /api/me`）需要在 `X-CSRF-Token` 头中带上 `/api/me` 返回的 `csrf_token`；浏览器发送的 `Origin` 与 `PUBLIC_URL` 的源不一致时会被拒绝（`403`，`code: "csrf"`）。
+- **`DELETE /api/me`** 删除账号及其保存的全部数据。退出登录只清除当前浏览器的会话；更换 `SECRET_KEY` 会让所有人退出登录。
+- 登录失败时，浏览器会回到 `/?auth_error=<原因>`：`expired`（这个浏览器没有发起过登录，或登录超过了 10 分钟）、`state`（`state` 不匹配，例如在另一个标签页又发起了一次登录）、`denied`（在服务商处取消）、`provider`（服务商拒绝了授权码或资料请求，例如 client secret 不对；服务器日志里有服务商返回的错误码）或 `unavailable`（登录未开启，或数据库不可用）。回调地址与 OAuth 应用登记的不一致时，服务商会直接报错，不会把浏览器送回来。
+
+**配置步骤。** 登录需要你自己在 GitHub 和 Google 创建 OAuth 应用；配置一个服务商就够了。
+
+1. 启动数据库并设置 `DATABASE_URL`（[数据库](#数据库)）；Docker Compose 会自动设置。
+2. 在 `backend/.env` 中设置 `SECRET_KEY`（`python -c "import secrets; print(secrets.token_hex(32))"`）和 `PUBLIC_URL`：使用 Vite 开发服务器时为 `http://localhost:5173`（它也会把回调请求代理给 Flask），只用 Flask 或 `docker compose up` 时为 `http://localhost:5001`。务必用这个地址打开应用：cookie 属于这个主机，从 `127.0.0.1` 发起、在 `localhost` 结束的登录会以 `auth_error=expired` 失败。
+3. **GitHub：** 打开 [github.com/settings/developers](https://github.com/settings/developers) → OAuth Apps → New OAuth App。一个 OAuth App 只能登记一个回调地址，所以要建两个：开发用的，主页填 `http://localhost:5173`，回调地址填 `http://localhost:5173/api/auth/github/callback`（如果你的 `PUBLIC_URL` 是 5001 就换成 `5001`）；生产用的，分别填 `https://YOUR_SITE` 和 `https://YOUR_SITE/api/auth/github/callback`。生成 client secret，把开发用应用的 id 和 secret 填入 `GITHUB_OAUTH_CLIENT_ID` 和 `GITHUB_OAUTH_CLIENT_SECRET`。
+4. **Google：** 在 Google Cloud 控制台配置 OAuth 同意屏幕（用户类型选“外部”，scope 选 `openid` 和 `profile`），再创建一个类型为“Web 应用”的 OAuth 客户端 ID。一个客户端可以登记多个重定向 URI，所以把 `http://localhost:5173/api/auth/google/callback` 和 `https://YOUR_SITE/api/auth/google/callback` 都加上（不用 Vite 登录的话再加 `http://localhost:5001/api/auth/google/callback`）。把它的 id 和 secret 填入 `GOOGLE_OAUTH_CLIENT_ID` 和 `GOOGLE_OAUTH_CLIENT_SECRET`。同意屏幕处于测试状态时，只有你添加的测试用户能登录。
+5. 重启服务器。`curl http://localhost:5001/api/me` 应显示 `"accounts_enabled": true` 和你配置的服务商；在浏览器中打开 `PUBLIC_URL/api/auth/github/login`（或 `google`）即可登录，登录后回到首页。
+
+服务器启动时会检查这些配置，配置互相矛盾时拒绝启动并给出明确的提示，例如配置了服务商却没有 `DATABASE_URL`、`SECRET_KEY` 不足 32 个字符、client id 和 secret 只填了一个，或 `PUBLIC_URL` 带了路径。没有配置 OAuth 应用时登录是关闭的，只会拒绝 id 和 secret 只填了一个的情况。生产服务器的配置见[部署指南](docs/deploy-ec2.zh-CN.md#登录可选)：在那里 compose 文件会把 `PUBLIC_URL` 设为 `https://SITE_ADDRESS`。
 
 ## 检索与评测
 
@@ -355,9 +391,14 @@ claude mcp add litfinder -s user -- /absolute/path/to/.venv/bin/python /absolute
 | `GET /api/publication/{id}` | 论文详情和它被引最多的参考文献（OpenAlex ID 或 DOI） |
 | `GET /api/publication/{id}/analyze` | 根据摘要，用 LLM 生成一篇论文的阅读笔记 |
 | `POST /api/process-query` | 只做结构化查询分析，不检索 |
+| `GET /api/me` | 能否登录（`accounts_enabled`、`providers`）、当前登录的 `user` 或 `null`，以及该用户的 `csrf_token`（[账号](#账号)） |
+| `DELETE /api/me` | 删除当前登录的账号及其保存的全部数据（需要 CSRF token） |
+| `GET /api/auth/{github,google}/login?next=/path` | 发起登录：重定向到服务商 |
+| `GET /api/auth/{github,google}/callback` | 服务商把浏览器送回的地址；重定向到 `PUBLIC_URL` + `next`，或 `/?auth_error=<原因>` |
+| `POST /api/auth/logout` | 在当前浏览器退出登录（已登录时需要 CSRF token） |
 | `GET /api/health_check` | 健康状态、请求统计和用量。同时检查 LLM 服务商是否接受 API key（不产生费用，最多每 5 分钟一次），设置了 `DATABASE_URL` 时还检查数据库能否响应（`checks.db`，[数据库](#数据库)）；任一项失败（例如 key 过期）时返回 `503` 和 `"status": "unhealthy"` |
 
-出错时返回的 JSON 包含 `status: "error"` 和 `message`。LLM 或 OpenAlex 出错返回 `502`，找不到论文或对不存在的 `/api/...` 路径发 GET 请求返回 `404`（对不存在的路径发 POST、PUT 或 DELETE 请求返回 `405`），输入不合法返回 `400` 或 `422`，超出用量限制返回 `429`，带 `Retry-After` 响应头，响应体里有 `code: "rate_limited"` 和 `retry_after`（秒）。已有 6 个 Agent 检索在运行时，Agent 接口返回 `503`，带 `code: "busy"`、`retry_after: 30` 和 `Retry-After: 30`。
+出错时返回的 JSON 包含 `status: "error"` 和 `message`。LLM 或 OpenAlex 出错返回 `502`，找不到论文或对不存在的 `/api/...` 路径发 GET 请求返回 `404`（对不存在的路径发 POST、PUT 或 DELETE 请求返回 `405`），输入不合法返回 `400` 或 `422`，超出用量限制返回 `429`，带 `Retry-After` 响应头，响应体里有 `code: "rate_limited"` 和 `retry_after`（秒）。已有 6 个 Agent 检索在运行时，Agent 接口返回 `503`，带 `code: "busy"`、`retry_after: 30` 和 `Retry-After: 30`。账号相关接口的错误也带 `code`：`401` 为 `unauthenticated`，`403` 为 `csrf`，`503` 为 `accounts_disabled` 或 `unavailable`（数据库不可用）。请求体超过 2 MB 时返回 `413` 和 `code: "too_large"`。JSON 格式的 API 响应都带 `Cache-Control: no-store`。
 
 ## 测试
 
@@ -367,13 +408,14 @@ pytest                      # 后端
 npm --prefix web test       # 前端（先运行 npm --prefix web ci）
 ```
 
-260 个后端测试离线运行，不到 2 秒即可完成，用假的 LLM、OpenAlex 和 reranker 客户端替代真实服务。测试不使用 `backend/.env` 里的 LLM 和 OpenAlex key，并把 LLM 指向本机一个没有服务监听的端口，因此不会花费 API 额度。247 个前端测试（Vitest 和 React Testing Library）在 jsdom 中运行，`fetch` 被替换成测试桩，大约 5 秒完成。覆盖范围：
+411 个后端测试离线运行，不到 2 秒即可完成，用假的 LLM、OpenAlex、reranker 和 OAuth 客户端替代真实服务。测试不使用 `backend/.env` 里的 LLM 和 OpenAlex key，并把 LLM 指向本机一个没有服务监听的端口，因此不会花费 API 额度。247 个前端测试（Vitest 和 React Testing Library）在 jsdom 中运行，`fetch` 被替换成测试桩，大约 5 秒完成。覆盖范围：
 
 - 检索：语义搜索、关键词检索式融合、重复论文合并、过滤条件、重排、引用先验、引文扩展、各策略的默认配置、OpenAlex 额度用尽和请求超时、不暴露 API key 的 OpenAlex 请求错误
 - 评测指标
 - 健康检查中的 API key 检查：缓存、key 被拒绝、无法判断的情况
 - 数据库：连接地址的处理（从不暴露密码）、每张表、级联删除、复合外键以及唯一约束和 CHECK 约束、迁移的升级和回退（以及迁移与模型一致）、启动时迁移、健康检查中的数据库检查
-- API 路由：对不存在的 `/api` 路径发 GET 请求返回 JSON `404`，`405` 响应带 `Allow` 头，每个花费 API 额度的接口都有用量限制
+- 登录：GitHub 和 Google 的 OAuth 流程（重定向参数、`state`、PKCE、回调的各种失败情况、回调不能重放、登录后只跳转到本站页面）、http 和 https 下会话 cookie 的名称和属性、CSRF token 和 `Origin` 检查、`/api/me`、退出登录（当时仍在进行的请求不会撤销它）、删除账号及其全部数据、头像和资料的清理、账号配置的检查，以及日志中从不出现授权码、token 或 secret
+- API 路由：对不存在的 `/api` 路径发 GET 请求返回 JSON `404`，`405` 响应带 `Allow` 头，请求体超过 2 MB 返回 JSON `413`，JSON API 响应带 `Cache-Control: no-store`，每个花费 API 额度的接口都有用量限制
 - 前端页面的提供：前端路由以及其他解析到 `index.html` 的地址都返回带 Content-Security-Policy 的 HTML 外壳，带哈希的静态资源长期缓存，缺失的文件返回 `404`，`.html` 页面地址以 `301` 重定向并保留查询参数
 - Web 应用：格式化和引用导出、URL 参数、浏览器存储、API 客户端、读取 Agent 事件流（帧和字符被拆到不同数据块时）、搜索框（包括输入法输入）、滚动位置恢复、实时的 Agent 执行时间线，以及首页、结果页、论文页和收藏页
 - 工具 schema 和参数校验
@@ -407,6 +449,8 @@ backend/
 ├── research_analyzer.py   # 用 LLM 分析论文
 ├── openalex_client.py     # OpenAlex API 客户端
 ├── usage_limits.py        # 公开部署时的访客级和每日用量限制
+├── auth.py                # 账号：会话、CSRF、/api/me 和 /api/auth/*
+├── oauth.py               # GitHub 和 Google 登录（带 PKCE 的 OAuth 2.0）
 ├── database.py            # 数据库连接、事务、启动时迁移
 ├── models.py              # 数据表（SQLAlchemy）
 ├── alembic.ini            # Alembic 配置
@@ -455,7 +499,7 @@ Web 应用由 gunicorn 运行（`backend/wsgi.py`）。应用启动失败时（�
 
 **在 AWS EC2 上公开部署。** [docs/deploy-ec2.zh-CN.md](docs/deploy-ec2.zh-CN.md) 介绍了一套每月约 17 美元的方案：一台 t4g.small 服务器运行 Docker Compose，前面由 Caddy 自动配置 HTTPS，并要求访问 `/mcp` 时携带 token。公开部署时，应用会对每个产生 API 费用的接口做用量限制（每个访客每小时、全站每天两级上限，超过时返回 HTTP 429 和 `Retry-After`），公开的链接不会刷爆你的账单。
 
-**CI/CD。** GitHub Actions workflow（`.github/workflows/ci.yml`）在每个 pull request 和每次推送到 `main` 时运行：检查数据库迁移与模型是否一致，并在 PostgreSQL 上跑后端测试；对前端做类型检查、lint、测试和构建；构建 Docker 镜像并检查镜像里的应用能提供前端页面和 API，Agent 事件流经过生产环境的 Caddyfile 时不被压缩、逐个事件到达，客户端断开后 Agent 不再开始新的 LLM 调用，以及应用启动时会迁移 PostgreSQL 数据库。三项在 `main` 上都通过后，它通过 SSH 把这个提交部署到服务器，再检查线上站点的健康检查接口。workflow 使用的 SSH 密钥只能执行 `deploy/ci-deploy.sh`，而这个脚本只部署 `main` 上的提交。自动部署默认关闭，需要先完成配置（[部署指南第 7 节](docs/deploy-ec2.zh-CN.md#7-自动部署cicd)）。
+**CI/CD。** GitHub Actions workflow（`.github/workflows/ci.yml`）在每个 pull request 和每次推送到 `main` 时运行：检查数据库迁移与模型是否一致，并在 PostgreSQL 上跑后端测试；对前端做类型检查、lint、测试和构建；构建 Docker 镜像并检查镜像里的应用能提供前端页面和 API，Agent 事件流经过生产环境的 Caddyfile 时不被压缩、逐个事件到达，客户端断开后 Agent 不再开始新的 LLM 调用，应用启动时会迁移 PostgreSQL 数据库，以及配置了 OAuth 应用时能带着 `state` 和 PKCE 发起 GitHub 登录（不会连接 GitHub）。三项在 `main` 上都通过后，它通过 SSH 把这个提交部署到服务器，再检查线上站点的健康检查接口。workflow 使用的 SSH 密钥只能执行 `deploy/ci-deploy.sh`，而这个脚本只部署 `main` 上的提交。自动部署默认关闭，需要先完成配置（[部署指南第 7 节](docs/deploy-ec2.zh-CN.md#7-自动部署cicd)）。
 
 不用 Docker 的话，用 gunicorn 运行应用并只绑定本机回环地址（`gunicorn --chdir backend --threads 16 --timeout 180 --graceful-timeout 30 -b 127.0.0.1:5001 wsgi:app`），前面再放一个 Nginx。Flask 同时提供构建好的前端和 API，所以 Nginx 把所有路径都反向代理给它，并对 Agent 事件流（`/api/agent-search/stream`）关闭缓冲和 gzip；`config/nginx.conf` 是一份示例配置。前端通过同源路径 `/api` 调用接口，所以放在反向代理后面无需修改。
 
@@ -466,7 +510,7 @@ Web 应用由 gunicorn 运行（`backend/wsgi.py`）。应用启动失败时（�
 - **OpenAlex 每次检索都要计费。** 一次流水线检索发 2 个请求（`multi_query` 为 10 个），有 API key 时每天的免费额度约可支持 900 次检索。语义搜索还限制每秒 1 次请求。OpenAlex 的数据本身也有错误：LoRA 论文的标题登记错了，DDPM 的摘要是另一篇论文的。
 - **Agent 的推荐理由是自由文本。** 论文 ID 经过 grounding 校验，但推荐理由中仍可能有小错误。
 - **非 OpenAI 服务商。** 降级到 JSON mode 的逻辑有单元测试覆盖，但还没有在非 OpenAI 的服务商上实际运行过。
-- **还没有账号功能。** 登录、收藏论文、收藏夹、检索历史和 Agent 结果所用的数据库表结构已经就绪，但还没有接口使用它们，所以收藏的论文和最近的检索仍保存在浏览器中。
+- **账号功能目前只在服务器端。** 服务器已支持 GitHub 或 Google 登录（[账号](#账号)），但 Web 应用还没有登录入口，也还没有接口使用收藏论文、收藏夹、检索历史和 Agent 结果的数据表，所以收藏的论文和最近的检索仍保存在浏览器中。
 
 ## 常见问题
 

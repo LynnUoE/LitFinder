@@ -18,9 +18,11 @@ from openalex_client import create_client
 from research_analyzer import create_analyzer
 from literature_searcher import create_literature_searcher, LiteratureSearcher
 from agent import ResearchAgent
+import auth
 from database import Database
 from health import DatabaseCheck, LLMKeyCheck, create_check_client
 from llm import DEFAULT_LLM_MODEL
+from oauth import OAuthHTTP, build_providers
 from usage_limits import Limit, UsageLimiter
 from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.exceptions import NotFound
@@ -28,6 +30,9 @@ from werkzeug.exceptions import NotFound
 # Load environment variables
 from dotenv import load_dotenv
 load_dotenv()
+
+# Largest request body the app reads: far more than any of its JSON requests needs
+MAX_CONTENT_LENGTH = 2 * 1024 * 1024
 
 # Configuration
 class Config:
@@ -91,21 +96,39 @@ class Config:
     # PostgreSQL, e.g. postgresql://user:password@host:5432/name (docker compose sets it). Unset:
     # the app keeps no data. The app brings the schema up to date when it starts.
     DATABASE_URL = os.getenv("DATABASE_URL") or None
+    # Sign-in (optional; see the README's Accounts section). It is on with a database, a SECRET_KEY
+    # and at least one OAuth app. SECRET_KEY signs the session cookie: 32+ random characters.
+    SECRET_KEY = os.getenv("SECRET_KEY") or None
+    # The address people open the app at: scheme://host[:port], no path. OAuth callbacks go to
+    # {PUBLIC_URL}/api/auth/<provider>/callback, and signed-in writes must come from this origin.
+    # On https the session cookie is Secure and named __Host-litfinder_session.
+    PUBLIC_URL = os.getenv("PUBLIC_URL") or "http://localhost:5001"
+    # A GitHub OAuth App and a Google OAuth client ("Web application"). Not the MCP tools' GITHUB_TOKEN.
+    GITHUB_OAUTH_CLIENT_ID = os.getenv("GITHUB_OAUTH_CLIENT_ID") or None
+    GITHUB_OAUTH_CLIENT_SECRET = os.getenv("GITHUB_OAUTH_CLIENT_SECRET") or None
+    GOOGLE_OAUTH_CLIENT_ID = os.getenv("GOOGLE_OAUTH_CLIENT_ID") or None
+    GOOGLE_OAUTH_CLIENT_SECRET = os.getenv("GOOGLE_OAUTH_CLIENT_SECRET") or None
 
     @classmethod
     def validate(cls):
         """Validate required configuration"""
         if not cls.LLM_API_KEY:
             raise ValueError("OPENAI_API_KEY (or LLM_API_KEY) is required")
+        auth.validate_accounts_config(cls)
 
 # Initialize Flask application. Our own routes serve the frontend, so there is no static route.
 app = Flask(__name__, static_folder=None)
 if Config.CORS_ORIGINS:
+    # Never with credentials, so other sites can't read /api/me (and its CSRF token) as the user
     CORS(app, origins=Config.CORS_ORIGINS)
 if Config.TRUST_PROXY:
     app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
+# Without SECRET_KEY the session is read-only (Flask's NullSession), and sign-in stays off
+app.config.update(SECRET_KEY=Config.SECRET_KEY, MAX_CONTENT_LENGTH=MAX_CONTENT_LENGTH,
+                  **auth.cookie_settings(Config.PUBLIC_URL))
 
-# Endpoint -> usage-limit bucket; endpoints not listed are free (static files, health check)
+# Endpoint -> usage-limit bucket; endpoints not listed are free (static files, health check,
+# and the accounts endpoints, which spend no API credit)
 LIMITED_ENDPOINTS = {
     'search_literature': 'search',
     'advanced_search': 'search',
@@ -132,6 +155,38 @@ llm_key_check: Optional[LLMKeyCheck] = LLMKeyCheck(
 db: Optional[Database] = Database(Config.DATABASE_URL) if Config.DATABASE_URL else None
 db_check: Optional[DatabaseCheck] = DatabaseCheck(db.ping, redact=db.redact) if db else None
 
+# Accounts: sign-in with GitHub or Google (/api/me, /api/auth/*); see auth.py
+app.extensions["litfinder_accounts"] = auth.AccountsState(
+    db=db,
+    providers=build_providers(Config.GITHUB_OAUTH_CLIENT_ID, Config.GITHUB_OAUTH_CLIENT_SECRET,
+                              Config.GOOGLE_OAUTH_CLIENT_ID, Config.GOOGLE_OAUTH_CLIENT_SECRET),
+    public_url=Config.PUBLIC_URL,
+    http=OAuthHTTP())
+app.register_blueprint(auth.bp)
+
+
+@app.before_request
+def reject_large_bodies():
+    """
+    413 before a view reads a body over MAX_CONTENT_LENGTH (some views would turn it into a 500).
+    A chunked body has no Content-Length, so it is read here, at most MAX_CONTENT_LENGTH bytes of
+    it, and kept for the view; one that reaches the limit counts as too large.
+    """
+    if request.content_length is not None:
+        if request.content_length > MAX_CONTENT_LENGTH:
+            abort(413)
+    elif 'chunked' in request.headers.get('Transfer-Encoding', '').lower():
+        if len(request.get_data(cache=True)) >= MAX_CONTENT_LENGTH:
+            abort(413)
+
+
+@app.after_request
+def no_store_api(response):
+    """API answers are per user (and /api/me carries the CSRF token), so no cache keeps them"""
+    if request.path.startswith('/api/'):
+        response.headers.setdefault('Cache-Control', 'no-store')
+    return response
+
 
 @app.before_request
 def enforce_usage_limits():
@@ -155,6 +210,8 @@ logging.basicConfig(
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
 )
 logger = logging.getLogger('api_server')
+# The dev server logs each request's URL: never the code or state of a sign-in callback
+logging.getLogger('werkzeug').addFilter(auth.RedactOAuthParams())
 
 # Initialize literature searcher (main component that orchestrates the others)
 literature_searcher: Optional[LiteratureSearcher] = None
@@ -948,6 +1005,33 @@ def process_query():
         }), 500
 
 # Error handlers
+@app.errorhandler(401)
+def unauthorized(error):
+    """Handle 401 errors"""
+    return jsonify({
+        'status': 'error',
+        'code': 'unauthenticated',
+        'message': 'Sign in to continue'
+    }), 401
+
+@app.errorhandler(403)
+def forbidden(error):
+    """Handle 403 errors"""
+    return jsonify({
+        'status': 'error',
+        'code': 'forbidden',
+        'message': 'Forbidden'
+    }), 403
+
+@app.errorhandler(413)
+def request_too_large(error):
+    """Handle 413 errors: a request body over MAX_CONTENT_LENGTH"""
+    return jsonify({
+        'status': 'error',
+        'code': 'too_large',
+        'message': f'The request body is too large (at most {MAX_CONTENT_LENGTH // (1024 * 1024)} MB)'
+    }), 413
+
 @app.errorhandler(404)
 def not_found(error):
     """Handle 404 errors"""

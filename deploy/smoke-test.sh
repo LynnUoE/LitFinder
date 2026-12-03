@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Start a LitFinder image and check that it serves the app, that the agent's event stream
 # passes through the production Caddyfile event by event, that the agent stops when the
-# client disconnects, and that the app migrates a PostgreSQL database when it starts (CI's
-# docker job runs this).
+# client disconnects, that the app migrates a PostgreSQL database when it starts, and that
+# sign-in with GitHub starts with state and PKCE (CI's docker job runs this).
 #
 #   deploy/smoke-test.sh                  # test litfinder:ci
 #   deploy/smoke-test.sh litfinder        # or another image
@@ -10,7 +10,8 @@
 # SMOKE_PORT (default 5099) and SMOKE_CADDY_PORT (default 5098) are the host ports the app and
 # Caddy are published on, on 127.0.0.1 only. The app gets a placeholder API key, and its LLM is
 # a stub on the smoke network (app_env's default is a closed port), so no step contacts a paid
-# API.
+# API. Sign-in uses a placeholder GitHub OAuth app: the checks read the redirect to GitHub and
+# never follow it, so nothing contacts GitHub either.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -329,9 +330,13 @@ for attempt in $(seq 1 30); do
     fi
     sleep 1
 done
+# With a database, a placeholder GitHub OAuth app and a secret key, sign-in is on
 docker run -d --name litfinder-smoke --network "$network" --network-alias web \
     -p "127.0.0.1:$port:5001" "${app_env[@]}" \
-    -e DATABASE_URL=postgresql+psycopg://litfinder:litfinder@litfinder-smoke-db:5432/litfinder "$image" >/dev/null
+    -e DATABASE_URL=postgresql+psycopg://litfinder:litfinder@litfinder-smoke-db:5432/litfinder \
+    -e SECRET_KEY=ci-placeholder-secret-key-0123456789abcdef \
+    -e GITHUB_OAUTH_CLIENT_ID=ci-placeholder -e GITHUB_OAUTH_CLIENT_SECRET=ci-placeholder \
+    -e PUBLIC_URL="http://localhost:$port" "$image" >/dev/null
 
 # check_db_health WHAT: the app answers its health check with the database ok
 check_db_health() {
@@ -363,6 +368,73 @@ if ! grep -q "(head)" <<<"$current"; then
     exit 1
 fi
 echo "ok: the database is at the newest migration ($(grep "(head)" <<<"$current"))"
+
+# Sign-in: the login redirect is read, never followed, so GitHub is never contacted
+python3 - "http://127.0.0.1:$port" "http://localhost:$port" <<'PY'
+import json
+import sys
+import urllib.error
+import urllib.request
+from urllib.parse import parse_qs, quote, urlsplit
+
+base, public_url = sys.argv[1], sys.argv[2]
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None  # Report the redirect itself
+
+
+opener = urllib.request.build_opener(NoRedirect)
+
+
+def get(path, cookie=None):
+    request = urllib.request.Request(base + path, headers={"Cookie": cookie} if cookie else {})
+    try:
+        with opener.open(request, timeout=30) as response:
+            return response.status, response.headers, response.read()
+    except urllib.error.HTTPError as error:
+        return error.code, error.headers, error.read()
+
+
+def check(ok, what):
+    if not ok:
+        sys.exit(f"FAIL: {what}")
+    print(f"ok: {what}")
+
+
+status, headers, body = get("/api/me")
+me = json.loads(body)
+check(status == 200 and me.get("accounts_enabled") is True and me.get("providers") == ["github"]
+      and me.get("user") is None and me.get("csrf_token") is None,
+      f"/api/me has sign-in on with GitHub, nobody signed in (got {status}, {me!r})")
+check(headers.get("Set-Cookie") is None and headers.get("Cache-Control") == "no-store",
+      f"/api/me sets no cookie for a visitor and is never cached (got {headers.get('Cache-Control')!r})")
+
+status, headers, body = get("/api/auth/github/login?next=/saved")
+location = headers.get("Location") or ""
+params = parse_qs(urlsplit(location).query)
+redirect_uri = quote(f"{public_url}/api/auth/github/callback", safe="")
+check(status == 302 and location.startswith("https://github.com/login/oauth/authorize?")
+      and "code_challenge_method=S256" in location and f"redirect_uri={redirect_uri}" in location
+      and params.get("client_id") == ["ci-placeholder"] and len(params.get("state", [""])[0]) >= 43
+      and len(params.get("code_challenge", [""])[0]) == 43 and "scope" not in params,
+      f"the GitHub login is a 302 to GitHub with state, PKCE and the callback on PUBLIC_URL (got {status})")
+cookie = headers.get("Set-Cookie") or ""
+attributes = {part.strip().split("=", 1)[0].lower() for part in cookie.split(";")[1:]}
+check(cookie.startswith("litfinder_session=") and "httponly" in attributes and "SameSite=Lax" in cookie
+      and "secure" not in attributes,
+      "the login sets litfinder_session (http PUBLIC_URL: no __Host- prefix, no Secure) with HttpOnly and SameSite=Lax")
+
+status, headers, body = get("/api/auth/github/callback?code=x&state=forged")
+check(status == 302 and headers.get("Location") == f"{public_url}/?auth_error=expired",
+      f"a callback without a login is a 302 to /?auth_error=expired (got {status}, {headers.get('Location')!r})")
+
+session_cookie = cookie.split(";", 1)[0]
+status, headers, body = get("/api/auth/github/callback?code=x&state=forged", session_cookie)
+check(status == 302 and headers.get("Location") == f"{public_url}/?auth_error=state",
+      f"a callback with the wrong state is a 302 to /?auth_error=state (got {status}, {headers.get('Location')!r})")
+PY
 # A restart finds the schema up to date, as every deploy after the first does
 docker restart litfinder-smoke >/dev/null
 check_db_health "after a restart"
