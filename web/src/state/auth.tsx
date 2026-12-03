@@ -11,7 +11,7 @@
  * Signing in again (in another tab, say) gives the session a new CSRF token, and this page's writes
  * are then refused (403 csrf): the API client asks this provider to check /api/me (once for any
  * number of refused writes at the same time) and sends the write again with the new token, if the
- * same user is still signed in.
+ * user it was sent for is still signed in. A write is never sent again into another account.
  */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ApiError, api, setCsrfRecovery, setCsrfToken, signInUrl, type CsrfRecovery } from '../api/client'
@@ -52,6 +52,12 @@ export interface AuthState {
   deleteAccount(): Promise<void>
   /** Ask /api/me again */
   refresh(): Promise<Me>
+  /**
+   * Who is signed in as of the latest answer (null for nobody). Unlike `me`, which changes with the
+   * next render, this changes the moment an answer arrives: code that is about to send a write for
+   * a user checks it first
+   */
+  currentUserId(): number | null
   /**
    * For a failed account request: when the server said nobody is signed in (401) or sign-in is
    * off (503 accounts_disabled), show that and return true; false for any other error
@@ -95,7 +101,7 @@ interface AuthProviderProps {
 export function AuthProvider({ children, initialMe }: AuthProviderProps) {
   const [me, setMe] = useState<Me | null>(() => {
     // Before any child can send a write
-    if (initialMe) setCsrfToken(initialMe.csrf_token)
+    if (initialMe) setCsrfToken(initialMe.csrf_token, initialMe.user?.id ?? null)
     return initialMe ?? null
   })
   // The latest answer, for callbacks that run between renders
@@ -108,7 +114,7 @@ export function AuthProvider({ children, initialMe }: AuthProviderProps) {
   const apply = useCallback(
     (next: Me): Me => {
       latest.current = next
-      setCsrfToken(next.csrf_token)
+      setCsrfToken(next.csrf_token, next.user?.id ?? null)
       setMe(next)
       firstAnswer.resolve(next)
       return next
@@ -147,23 +153,22 @@ export function AuthProvider({ children, initialMe }: AuthProviderProps) {
   )
 
   // A check started for a refused write, which writes refused meanwhile wait for too
-  const recovering = useRef<ReturnType<CsrfRecovery> | null>(null)
+  const recovering = useRef<Promise<Me> | null>(null)
   useEffect(() => {
-    const recover: CsrfRecovery = () => {
+    const recover: CsrfRecovery = (sentFor) => {
       if (!recovering.current) {
-        const before = latest.current?.user?.id ?? null
         // This is the session check a 401 right after would otherwise make
         lastSessionCheck.current = Date.now()
-        recovering.current = refresh()
-          .then((now) => {
-            if (!now.user) return 'signed-out' as const
-            return now.user.id === before ? ('retry' as const) : ('give-up' as const)
-          })
-          .finally(() => {
-            recovering.current = null
-          })
+        recovering.current = refresh().finally(() => {
+          recovering.current = null
+        })
       }
-      return recovering.current
+      // Each write against the user it was sent for, not the user this page shows now: an
+      // earlier check may already have switched the page to another account
+      return recovering.current.then((now) => {
+        if (!now.user) return 'signed-out' as const
+        return sentFor !== null && now.user.id === sentFor ? ('retry' as const) : ('give-up' as const)
+      })
     }
     setCsrfRecovery(recover)
     return () => setCsrfRecovery(null)
@@ -202,6 +207,8 @@ export function AuthProvider({ children, initialMe }: AuthProviderProps) {
 
   const openSignIn = useCallback((request: SignInRequest = {}) => setDialog(request), [])
 
+  const currentUserId = useCallback((): number | null => latest.current?.user?.id ?? null, [])
+
   const closeDialog = useCallback(() => {
     dialog?.onCancel?.()
     setDialog(null)
@@ -216,10 +223,11 @@ export function AuthProvider({ children, initialMe }: AuthProviderProps) {
       signOut,
       deleteAccount,
       refresh,
+      currentUserId,
       handleAuthError,
       openSignIn,
     }),
-    [me, ready, signOut, deleteAccount, refresh, handleAuthError, openSignIn],
+    [me, ready, signOut, deleteAccount, refresh, currentUserId, handleAuthError, openSignIn],
   )
 
   return (

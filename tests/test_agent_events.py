@@ -5,7 +5,7 @@ import threading
 
 from agent import ResearchAgent
 
-from conftest import FakeLLM, FakeOpenAlex, answer, completion, make_work, tool_call
+from conftest import FakeLLM, FakeOpenAlex, answer, clock_free, completion, make_work, tool_call
 
 SEARCH = {"query": "gnn drug discovery", "from_year": None, "to_year": None,
           "min_citations": None, "sort": "relevance", "limit": 5}
@@ -33,12 +33,6 @@ class Recorder:
     @property
     def names(self):
         return [name for name, _, _ in self.events]
-
-
-def without_timing(result):
-    result = dict(result, metadata=dict(result["metadata"]))
-    del result["metadata"]["processing_time"]
-    return result
 
 
 def test_events_follow_the_run_in_order():
@@ -108,7 +102,7 @@ def script():
 def test_events_do_not_change_the_result():
     with_events = make_agent(FakeLLM(script())).run("gnn", on_event=Recorder())
     without = make_agent(FakeLLM(script())).run("gnn")
-    assert without_timing(with_events) == without_timing(without)
+    assert clock_free(with_events) == clock_free(without)
 
 
 def test_a_failing_event_handler_does_not_break_the_run():
@@ -117,7 +111,7 @@ def test_a_failing_event_handler_does_not_break_the_run():
 
     result = make_agent(FakeLLM(script())).run("gnn", on_event=explode)
     assert result["status"] == "success"
-    assert without_timing(result) == without_timing(make_agent(FakeLLM(script())).run("gnn"))
+    assert clock_free(result) == clock_free(make_agent(FakeLLM(script())).run("gnn"))
 
 
 def test_should_stop_cancels_before_the_next_llm_call():

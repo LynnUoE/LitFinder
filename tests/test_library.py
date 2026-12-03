@@ -6,10 +6,12 @@ Every test runs with the `accounts` fixture (sign-in on, both providers faked, a
 unless it checks what happens with accounts off. POST /api/search is answered by FakeSearcher.
 """
 import json
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, insert, select, text
 from sqlalchemy.exc import OperationalError
 
 import api_server
@@ -174,6 +176,112 @@ def test_the_library_answers_503_when_the_database_is_down(client, accounts, dat
         assert response.get_json() == {"status": "error", "code": "unavailable",
                                        "message": "Accounts are temporarily unavailable. Please try again later."}
     assert "connection refused" in caplog.text and "SELECT" not in caplog.text
+
+
+# -- one write at a time per user -----------------------------------------------------------------
+
+@pytest.mark.parametrize("method, path", WRITES)
+def test_a_write_for_a_user_deleted_meanwhile_is_a_401(client, accounts, database, monkeypatch, method, path):
+    user_id = sign_in(client, database)
+    seed_saved(database, user_id, 1)
+
+    def deleted_meanwhile():
+        # After login_required has found the user: the account is deleted (from another browser)
+        # just before the write takes the user's lock
+        with database.session() as session:
+            session.execute(delete(User).where(User.id == user_id))
+        return user_id
+
+    monkeypatch.setattr(library, "current_user_id", deleted_meanwhile)
+    response = client.open(path, method=method, json={"paper": paper(), "papers": [paper()], "name": "x"},
+                           headers=CSRF)
+    assert response.status_code == 401, (method, path)
+    assert response.get_json()["code"] == "unauthenticated"
+    assert count_rows(database) == {"users": 0, "saved_papers": 0, "collections": 0, "collection_papers": 0,
+                                    "search_history": 0, "agent_runs": 0}
+
+
+@pytest.fixture
+def postgres(database):
+    """The test database, if it is PostgreSQL (SQLite has no row locks: one writer at a time anyway)"""
+    if database.engine.dialect.name != "postgresql":
+        pytest.skip("row locks need PostgreSQL (TEST_DATABASE_URL)")
+    return database
+
+
+def blocks(database, lock, statement) -> bool:
+    """Whether `statement`, run on another connection, has to wait while `lock(session)`'s transaction is open"""
+    with database.session() as session:
+        assert lock(session)
+        with database.engine.connect() as other:
+            other.execute(text("SET LOCAL lock_timeout = '100ms'"))
+            try:
+                other.execute(statement)
+            except OperationalError as e:
+                assert getattr(e.orig, "sqlstate", None) == "55P03", e  # lock_not_available
+                return True
+            finally:
+                other.rollback()
+    return False
+
+
+def test_the_users_lock_holds_off_their_other_writes_and_deleting_them(postgres):
+    with postgres.session() as session:
+        user = User(provider="github", provider_subject="1", display_name="Ada")
+        session.add(user)
+        session.flush()
+        user_id = user.id
+
+    def lock(session):
+        return library.lock_user(session, user_id)
+
+    assert blocks(postgres, lock, delete(User).where(User.id == user_id))
+    assert blocks(postgres, lock, select(User.id).where(User.id == user_id).with_for_update(key_share=True))
+    # Rows that only refer to the user can still be added (a saved agent answer, say)
+    assert not blocks(postgres, lock, insert(SearchHistory).values(user_id=user_id, mode="agent", query="gnn",
+                                                                    filters={}, result_count=0))
+    # The agent stream's lock on the session's account keeps the account from being deleted
+    assert blocks(postgres, lambda session: auth.account_row(session, account(user_id), lock=True),
+                  delete(User).where(User.id == user_id))
+
+
+def waits_for_the_users_lock(database, user_id, request):
+    """
+    Run `request()` on another thread while the user's row is locked; (whether it waited for the
+    lock, its response once the lock is let go)
+    """
+    done = {}
+    worker = threading.Thread(target=lambda: done.update(response=request()))
+    waited = False
+    with database.session() as session:
+        assert library.lock_user(session, user_id)
+        worker.start()
+        deadline = time.monotonic() + 5
+        while worker.is_alive() and not waited and time.monotonic() < deadline:
+            with database.engine.connect() as probe:
+                waited = bool(probe.scalar(text("SELECT count(*) FROM pg_locks WHERE NOT granted")))
+            time.sleep(0.005)
+    worker.join(timeout=10)
+    return waited, done.get("response")
+
+
+@pytest.mark.parametrize("method, path", WRITES + [("POST", "/api/search")])
+def test_every_write_waits_for_the_users_other_writes(client, accounts, postgres, searcher, method, path):
+    # A delete running alongside a save or rename would otherwise make that write fail with a 503,
+    # and identical searches finishing together would each add a history entry
+    user_id = sign_in(client, postgres, subject="1")
+    saved = saved_id(client, 1)
+    collection = collection_id(client, "Reading")
+    client.put(f"/api/collections/{collection}/papers/{saved}", headers=CSRF)
+    entry = seed_history(postgres, user_id, 1)[0]
+    path = path.replace("/saved/1", f"/saved/{saved}").replace("/collections/1", f"/collections/{collection}")
+    path = path.replace("/papers/1", f"/papers/{saved}").replace("/history/1", f"/history/{entry}")
+
+    waited, response = waits_for_the_users_lock(postgres, user_id, lambda: client.open(
+        path, method=method, json={"paper": paper(2), "papers": [paper(3)], "name": "Renamed", "query": "gnn"},
+        headers=CSRF))
+    assert waited, (method, path)
+    assert response.status_code in (200, 201), (method, path, response.get_json())
 
 
 # -- saved papers --------------------------------------------------------------------------

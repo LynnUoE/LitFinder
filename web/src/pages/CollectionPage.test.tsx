@@ -104,7 +104,7 @@ describe('CollectionPage', () => {
     answers.get('4')!.resolve(json({ status: 'success' }))
     await waitFor(() => expect(cards()).toHaveLength(0))
     // The empty collection's link to the saved papers takes focus
-    expect(screen.getByRole('link', { name: 'Saved papers' })).toHaveFocus()
+    await waitFor(() => expect(screen.getByRole('link', { name: 'Saved papers' })).toHaveFocus())
   })
 
   it('says when the collection is not there', async () => {

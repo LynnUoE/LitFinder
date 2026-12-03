@@ -6,10 +6,12 @@ ping() backs the health check, and upgrade_schema() runs the Alembic migrations 
 which initialize_app() does at startup. The tests use SQLite files (tests/conftest.py), so SQLite
 connections get foreign keys turned on.
 
-A database URL carries a password, so error messages never quote one (see redact()).
+A database URL carries a password, so error messages never quote one (see redact()), and a failed
+query is logged without its SQL and parameters, which hold users' data (see describe_error()).
 """
 import os
 from datetime import datetime, timezone
+from typing import Optional
 from urllib.parse import quote
 
 from alembic import command
@@ -56,6 +58,20 @@ def iso(value: datetime) -> str:
     if value.tzinfo is None:
         value = value.replace(tzinfo=timezone.utc)
     return value.astimezone(timezone.utc).isoformat(timespec="seconds")
+
+
+def describe_error(db: Optional["Database"], what: str, e: Exception) -> str:
+    """
+    `what` and a database error in one line for the log: the error's type and the driver's first
+    line of text, not the SQL or its parameters (which hold users' data, such as a provider's
+    account id or a name), with the database password masked.
+    """
+    try:
+        detail = str(getattr(e, "orig", None) or e).strip().splitlines()
+        message = f"{what}: {type(e).__name__}" + (f": {detail[0][:300]}" if detail else "")
+        return db.redact(message) if db is not None else message
+    except Exception:
+        return f"{what}: {type(e).__name__}"
 
 
 def _enable_sqlite_foreign_keys(dbapi_connection, _record) -> None:

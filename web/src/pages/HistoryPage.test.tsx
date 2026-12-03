@@ -2,7 +2,8 @@ import { screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { setCsrfToken } from '../api/client'
 import type { HistoryEntry } from '../api/types'
-import { historyEntry, meGithub, meSignedOut } from '../test/fixtures'
+import { Header } from '../components/Header'
+import { historyEntry, meGithub, meGoogle, meSignedOut } from '../test/fixtures'
 import { json, mockApi } from '../test/mockApi'
 import { renderPage } from '../test/renderPage'
 import { HistoryPage } from './HistoryPage'
@@ -12,6 +13,14 @@ afterEach(() => {
 })
 
 const ids = () => json({ status: 'success', saved: [] })
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((done) => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
 const rows = () => [...document.querySelectorAll('.history-row')] as HTMLElement[]
 const queries = () => rows().map((row) => within(row).getAllByRole('link')[0].textContent)
 
@@ -100,14 +109,79 @@ describe('HistoryPage', () => {
     const { calls } = server()
     const { user } = renderPage(<HistoryPage />, { route: '/history', me: meGithub })
     await waitFor(() => expect(rows()).toHaveLength(50))
-    await user.click(within(rows()[0]).getByRole('button', { name: 'Delete from history' }))
+    await user.click(within(rows()[0]).getByRole('button', { name: 'Delete "query 60" from history' }))
     await waitFor(() => expect(rows()).toHaveLength(49))
     expect(queries()[0]).toBe('query 59')
     // The row went with the focused button: the next row's takes focus
-    expect(within(rows()[0]).getByRole('button', { name: 'Delete from history' })).toHaveFocus()
+    expect(within(rows()[0]).getByRole('button', { name: 'Delete "query 59" from history' })).toHaveFocus()
     expect(calls.at(-1)).toMatchObject({ method: 'DELETE', path: '/api/history/60' })
     expect(calls.at(-1)?.headers.get('X-CSRF-Token')).toBe('test-csrf-token')
     expect(screen.getByRole('status')).toHaveTextContent('Deleted from history')
+  })
+
+  it('names each delete button with its search, cutting a long query short', async () => {
+    const long = `${'graph neural networks '.repeat(4)}for drug discovery`
+    mockApi({
+      'GET /api/saved/ids': ids,
+      'GET /api/history': () =>
+        json({ status: 'success', next_before: null, entries: [historyEntry(2, long), historyEntry(1, 'graphs')] }),
+    })
+    renderPage(<HistoryPage />, { route: '/history', me: meGithub })
+    await waitFor(() => expect(rows()).toHaveLength(2))
+    expect(within(rows()[0]).getByRole('button')).toHaveAccessibleName(`Delete "${long.slice(0, 60)}…" from history`)
+    expect(within(rows()[1]).getByRole('button')).toHaveAccessibleName('Delete "graphs" from history')
+  })
+
+  it('keeps keyboard focus on the list through two quick deletes', async () => {
+    const answers = new Map<string, ReturnType<typeof deferred<Response>>>([
+      ['2', deferred<Response>()],
+      ['1', deferred<Response>()],
+    ])
+    mockApi({
+      'GET /api/saved/ids': ids,
+      'GET /api/history': () =>
+        json({ status: 'success', next_before: null, entries: [historyEntry(2, 'second'), historyEntry(1, 'first')] }),
+      'DELETE /api/history/:id': ({ params }) => answers.get(params.id)!.promise,
+    })
+    const { user } = renderPage(<HistoryPage />, { route: '/history', me: meGithub })
+    await waitFor(() => expect(rows()).toHaveLength(2))
+    await user.click(screen.getByRole('button', { name: 'Delete "second" from history' }))
+    await user.click(screen.getByRole('button', { name: 'Delete "first" from history' }))
+    answers.get('2')!.resolve(json({ status: 'success' }))
+    await waitFor(() => expect(rows()).toHaveLength(1))
+    answers.get('1')!.resolve(json({ status: 'success' }))
+    await waitFor(() => expect(rows()).toHaveLength(0))
+    // The list is empty: the heading takes focus, not the top of the document
+    await waitFor(() => expect(screen.getByRole('heading', { level: 1, name: 'Search history' })).toHaveFocus())
+  })
+
+  it("starts again with the other account's history when another account turns out to be signed in", async () => {
+    // Grace signed in in another tab; this page finds out when Ada's delete is refused
+    let loads = 0
+    const { calls } = mockApi({
+      'GET /api/saved/ids': ids,
+      'GET /api/me': () => json(meGoogle),
+      'GET /api/history': () => {
+        loads += 1
+        const entries = loads === 1 ? [historyEntry(2, 'ada private query'), historyEntry(1, 'another ada query')] : [historyEntry(5, 'grace query')]
+        return json({ status: 'success', entries, next_before: null })
+      },
+      'DELETE /api/history/:id': () =>
+        json({ status: 'error', code: 'csrf', message: "The request's security token is missing or out of date." }, 403),
+    })
+    const { user } = renderPage(
+      <>
+        <Header />
+        <HistoryPage />
+      </>,
+      { route: '/history', me: meGithub },
+    )
+    await waitFor(() => expect(rows()).toHaveLength(2))
+    await user.click(screen.getByRole('button', { name: 'Delete "ada private query" from history' }))
+    expect(await screen.findByLabelText('Account: Grace Hopper')).toBeInTheDocument()
+    await waitFor(() => expect(queries()).toEqual(['grace query']))
+    expect(screen.queryByText('ada private query')).not.toBeInTheDocument()
+    expect(calls.filter((c) => c.method === 'DELETE')).toHaveLength(1)
   })
 
   it('clears the history after confirming', async () => {

@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Paper } from '../api/types'
 import {
+  MAX_CACHED_RESULTS,
   STORAGE_KEYS,
   addRecentSearch,
+  cacheResult,
   isPaper,
   isRecentSearch,
   readJson,
@@ -157,5 +159,64 @@ describe('recent searches and seen papers', () => {
     expect(readSeen('')).toBeUndefined()
     expect(readSeen('W3')).toBeUndefined()
     expect(Object.keys(JSON.parse(sessionStorage.getItem(STORAGE_KEYS.seen) ?? '{}'))).toEqual(['W1', 'W2'])
+  })
+})
+
+describe('cached results', () => {
+  const cached = () =>
+    Object.keys(sessionStorage)
+      .filter((key) => key.startsWith('litfinder_result:'))
+      .sort()
+
+  it('keeps the newest 20, dropping the oldest', () => {
+    // One cached before the list of cached results was kept counts as the oldest
+    sessionStorage.setItem(resultCacheKey('?q=older'), '{"results": []}')
+    for (let i = 1; i <= MAX_CACHED_RESULTS + 2; i += 1) {
+      expect(cacheResult(resultCacheKey(`?q=${String(i).padStart(2, '0')}`), { results: [], n: i })).toBe(true)
+    }
+    expect(cached()).toEqual(
+      Array.from({ length: MAX_CACHED_RESULTS }, (_, i) => resultCacheKey(`?q=${String(i + 3).padStart(2, '0')}`)),
+    )
+    // Caching one again makes it the newest
+    cacheResult(resultCacheKey('?q=03'), { results: [], n: 3 })
+    cacheResult(resultCacheKey('?q=new'), { results: [] })
+    expect(cached()).not.toContain(resultCacheKey('?q=04'))
+    expect(cached()).toContain(resultCacheKey('?q=03'))
+    expect(JSON.parse(sessionStorage.getItem(resultCacheKey('?q=22')) ?? 'null')).toEqual({ results: [], n: 22 })
+  })
+
+  it('makes room when storage is full, oldest first', () => {
+    for (const q of ['a', 'b', 'c']) cacheResult(resultCacheKey(`?q=${q}`), { results: [] })
+    // Room for the new answer only once two older ones are gone
+    const setItem = Storage.prototype.setItem
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key: string, value: string) {
+      if (key === resultCacheKey('?q=big') && cached().length > 1) throw new DOMException('Full', 'QuotaExceededError')
+      setItem.call(this, key, value)
+    })
+    expect(cacheResult(resultCacheKey('?q=big'), { results: [] })).toBe(true)
+    expect(cached()).toEqual([resultCacheKey('?q=big'), resultCacheKey('?q=c')].sort())
+  })
+
+  it("says so when an answer can't be stored even then", () => {
+    cacheResult(resultCacheKey('?q=a'), { results: [] })
+    const setItem = Storage.prototype.setItem
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key: string, value: string) {
+      if (key === resultCacheKey('?q=huge')) throw new DOMException('Full', 'QuotaExceededError')
+      setItem.call(this, key, value)
+    })
+    expect(cacheResult(resultCacheKey('?q=huge'), { results: [] })).toBe(false)
+    expect(cached()).toEqual([])
+  })
+
+  it('remembers the newest 200 seen papers', () => {
+    rememberSeen(Array.from({ length: 150 }, (_, i) => ({ ...paper, id: `W${i}` })))
+    rememberSeen([{ ...paper, id: 'W0', title: 'Seen again' }])
+    rememberSeen(Array.from({ length: 100 }, (_, i) => ({ ...paper, id: `X${i}` })))
+    const seen = Object.keys(JSON.parse(sessionStorage.getItem(STORAGE_KEYS.seen) ?? '{}'))
+    expect(seen).toHaveLength(200)
+    expect(readSeen('W0')?.title).toBe('Seen again') // Seen again recently, so kept
+    expect(readSeen('W1')).toBeUndefined()
+    expect(readSeen('W51')?.id).toBe('W51')
+    expect(readSeen('X99')?.id).toBe('X99')
   })
 })

@@ -7,6 +7,7 @@ Both providers are faked (conftest.FakeOAuthHTTP), so nothing here goes online. 
 SECRET_KEY, so accounts are off.
 """
 import logging
+import time
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
@@ -307,6 +308,20 @@ def test_provider_failures_are_logged_without_secrets(client, accounts, caplog):
         assert secret not in caplog.text
 
 
+def test_database_failures_are_logged_without_the_sql_or_the_users_data(client, accounts, caplog):
+    _, params = start_login(client, "github")
+    accounts.http.users[GITHUB_USER_URL] = {"id": 4815162342, "login": "ada", "name": "Ada Lovelace"}
+
+    def session():
+        raise OperationalError("SELECT users.id FROM users WHERE users.provider_subject = ?",
+                               ("github", "4815162342", "Ada Lovelace"), Exception("no such table: users"))
+    accounts.db = SimpleNamespace(session=session, redact=lambda message: message)
+    assert finish_login(client, "github", params).headers["Location"] == f"{PUBLIC_URL}/?auth_error=unavailable"
+    assert "Sign-in with github failed: OperationalError: no such table: users" in caplog.text
+    for detail in ("SELECT", "4815162342", "Ada Lovelace", "[parameters"):
+        assert detail not in caplog.text
+
+
 def test_the_dev_server_log_masks_the_callback_code_and_state():
     record = logging.LogRecord("werkzeug", logging.INFO, __file__, 1, '127.0.0.1 - - "%s" %s %s',
                                ("GET /api/auth/github/callback?code=abc123&state=xyz789 HTTP/1.1", "302", "-"),
@@ -601,6 +616,78 @@ def test_cookie_settings_follow_public_url():
     for key, value in auth.cookie_settings(PUBLIC_URL).items():
         assert api_server.app.config[key] == value
     assert api_server.app.config["MAX_CONTENT_LENGTH"] == 2 * 1024 * 1024
+
+
+DAY = 24 * 60 * 60
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """A fake time.time(), for the app and for itsdangerous, which signs the cookie and checks its age"""
+    now = [time.time()]
+    monkeypatch.setattr(time, "time", lambda: now[0])
+    return now
+
+
+def sign_in_with_github(client):
+    """Sign in through the whole OAuth flow; returns /api/me's user and CSRF token"""
+    _, params = start_login(client, "github")
+    finish_login(client, "github", params)
+    me = client.get("/api/me").get_json()
+    return me["user"], me["csrf_token"]
+
+
+def test_a_session_ends_14_days_after_sign_in(client, accounts, clock):
+    user, _ = sign_in_with_github(client)
+    clock[0] += 14 * DAY - 60
+    assert client.get("/api/me").get_json()["user"]["id"] == user["id"]
+    clock[0] += 120
+    assert client.get("/api/me").get_json()["user"] is None
+
+
+@pytest.mark.parametrize("renewal", ["another sign-in started", "a sign-in that failed"])
+def test_nothing_but_signing_in_makes_a_session_last_longer(client, accounts, clock, renewal):
+    user, csrf = sign_in_with_github(client)
+    clock[0] += 13 * DAY
+    # Both write the session (the sign-in flow's state), so Flask signs the cookie again, with the
+    # session still in it and a new expiry date
+    response = client.get("/api/auth/github/login")
+    if renewal == "a sign-in that failed":
+        response = finish_login(client, "github", {"state": "not-the-state"})
+        assert response.headers["Location"] == f"{PUBLIC_URL}/?auth_error=state"
+    assert "Set-Cookie" in response.headers
+    assert client.get("/api/me").get_json()["user"]["id"] == user["id"]
+    copied = client.get_cookie("litfinder_session").value  # Say, a stolen copy of the cookie
+
+    clock[0] += 2 * DAY  # 15 days after signing in
+    response = with_cookie(copied).delete("/api/history", headers={"X-CSRF-Token": csrf})
+    assert response.status_code == 401 and response.get_json()["code"] == "unauthenticated"
+    response = client.get("/api/me")
+    assert response.get_json()["user"] is None
+    assert "litfinder_session=;" in response.headers["Set-Cookie"]  # The cookie is removed
+
+
+def test_signing_in_again_starts_another_14_days(client, accounts, clock):
+    sign_in_with_github(client)
+    clock[0] += 13 * DAY
+    user, _ = sign_in_with_github(client)
+    clock[0] += 13 * DAY
+    assert client.get("/api/me").get_json()["user"]["id"] == user["id"]
+
+
+@pytest.mark.parametrize("since", ["missing", "not a number", "a boolean"])
+def test_a_session_without_its_sign_in_time_signs_in_nobody(client, accounts, database, since):
+    sign_in(client, database)
+    with client.session_transaction() as session:
+        if since == "missing":
+            del session["since"]
+        else:
+            session["since"] = {"not a number": "2026-12-01", "a boolean": True}[since]
+    stale = client.get_cookie("litfinder_session").value
+    response = client.get("/api/me")
+    assert response.get_json()["user"] is None
+    assert "litfinder_session=;" in response.headers["Set-Cookie"]
+    assert with_cookie(stale).get("/api/saved").status_code == 401
 
 
 def test_public_origin_is_what_browsers_send():

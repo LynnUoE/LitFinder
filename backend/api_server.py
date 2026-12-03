@@ -17,7 +17,7 @@ from query_processor import create_query_processor
 from openalex_client import create_client
 from research_analyzer import create_analyzer
 from literature_searcher import create_literature_searcher, LiteratureSearcher
-from agent import ResearchAgent
+from agent import CANCELLED, ResearchAgent
 import auth
 import library
 from database import Database
@@ -267,6 +267,8 @@ request_stats = {
     'total_requests': 0,
     'successful_requests': 0,
     'failed_requests': 0,
+    # Agent streams the client left (Cancel, another page, a closed tab) before the answer
+    'cancelled_requests': 0,
     'average_response_time': 0
 }
 # The agent routes update request_stats from several threads (a stream's worker thread among them)
@@ -285,10 +287,11 @@ MAX_AGENT_QUERY_CHARS = 1000
 AGENT_STREAM_ERROR = {'status': 'error', 'message': 'The agent stopped unexpectedly. Please try again.'}
 
 
-def count_result(success: bool, elapsed: float) -> None:
-    """Record a finished agent search in request_stats"""
+def count_result(success: bool, elapsed: float, cancelled: bool = False) -> None:
+    """Record a finished agent search in request_stats (a cancelled one is not a failure)"""
     with stats_lock:
-        request_stats['successful_requests' if success else 'failed_requests'] += 1
+        key = 'cancelled_requests' if cancelled else 'successful_requests' if success else 'failed_requests'
+        request_stats[key] += 1
         total = max(request_stats['total_requests'], 1)
         request_stats['average_response_time'] = (
             (request_stats['average_response_time'] * (total - 1) + elapsed) / total)
@@ -905,7 +908,13 @@ def agent_search_stream():
         try:
             result = agent.run(query, max_steps=max_steps, on_event=lambda name, data: events.put((name, data)),
                                should_stop=should_stop)
-            log_agent_result(query, result)
+            # The client left: what visitors do every day, so neither an error in the log (with
+            # their query) nor a failure in the stats
+            cancelled = result['status'] != 'success' and result.get('message') == CANCELLED
+            if cancelled:
+                logger.info("Agent search cancelled: the client went away")
+            else:
+                log_agent_result(query, result)
             result.pop('http_status', None)
             result['response_time'] = time.time() - start_time
             run_id = None
@@ -914,7 +923,7 @@ def agent_search_stream():
                 # A failure is logged and gives run_id None: the answer is delivered either way.
                 run_id = library.record_agent_run(database, account, query, result)
             result['run_id'] = run_id
-            count_result(result['status'] == 'success', result['response_time'])
+            count_result(result['status'] == 'success', result['response_time'], cancelled=cancelled)
             events.put(('result', result))
         except Exception:
             logger.exception("Agent stream failed")

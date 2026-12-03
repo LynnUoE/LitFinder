@@ -183,11 +183,13 @@ curl https://你的地址/api/health_check
 ```
 
 - 用浏览器打开 `https://你的地址`，做一次检索。
-- 如果配置了登录，`/api/me` 会显示 `"accounts_enabled": true` 和你配置的服务商。在浏览器中打开 `https://你的地址/api/auth/github/login`（或 `google`）登录一次；登录后回到首页，在同一个浏览器里访问 `/api/me` 会在 `user` 中显示你的账号：
+- 如果配置了登录，`/api/me` 会显示 `"accounts_enabled": true` 和你配置的服务商：
 
 ```bash
 curl https://你的地址/api/me
 ```
+
+- 然后在浏览器中打开 `https://你的地址/api/auth/github/login`（或 `google`）登录一次。登录后会回到首页，再在这个浏览器里打开 `https://你的地址/api/me`，`user` 中就会显示你的账号（curl 不带会话 cookie，所以它总是显示 `"user": null`）。
 
 - 可选：检查 Agent 的步骤能否经过 Caddy 逐步推送。这会真正运行一次 Agent 检索，所以会花费 API 额度，也计入 `LIMIT_AGENT`。`--compressed` 像浏览器一样请求压缩；响应头（`-i`）里的 content type 应为 `text/event-stream`，并且没有 `content-encoding`；事件应该陆续逐个出现，前后持续若干秒，而不是在最后一起出现：
 
@@ -218,7 +220,7 @@ claude mcp add --transport http litfinder-cloud https://你的地址/mcp --heade
 | 重启后自动恢复 | 自动：Docker 开机自启，容器设置了 `restart: unless-stopped` |
 | 调整上限 | 修改 `backend/.env` 里的 `LIMIT_*`，再运行 `deploy/deploy.sh` |
 | 备份数据库 | 自动：`deploy/deploy.sh` 每次更新前都会把 `pg_dump` 备份存到 `~/litfinder-backups`，保留最新的 7 份。备份和数据在同一块磁盘上，所以还应定期做 EBS 快照（EC2 → Lifecycle Manager） |
-| 恢复备份 | `deploy/deploy.sh exec -T db pg_restore -U litfinder -d litfinder --clean --if-exists < ~/litfinder-backups/文件名.dump`。账号及其保存的内容会回到备份时的状态。备份时已有的账号，会话照常有效；备份之后创建的账号，会话随之结束；再次登录时，如果备份里有这个人的账号，就回到该账号备份时的状态，否则得到一个新的空账号 |
+| 恢复备份 | 先停止应用，避免恢复期间有写入；在一个事务里恢复，出错时全部撤销；最后重新启动应用：`deploy/deploy.sh stop web`，然后 `deploy/deploy.sh exec -T db pg_restore -U litfinder -d litfinder --clean --if-exists --single-transaction < ~/litfinder-backups/文件名.dump`，最后 `deploy/deploy.sh start web`。`--clean` 只替换备份里有的内容，所以如果备份早于一次新增了数据表的更新，应改为（在 `stop web` 之后）先清空数据库，`deploy/deploy.sh exec -T db psql -U litfinder -d litfinder -c 'DROP SCHEMA public CASCADE; CREATE SCHEMA public'`，再去掉 `--clean --if-exists` 进行恢复。账号及其保存的内容会回到备份时的状态。备份时已有的账号，会话照常有效；备份之后创建的账号，会话随之结束；再次登录时，如果备份里有这个人的账号，就回到该账号备份时的状态，否则得到一个新的空账号 |
 | 查询数据库 | `deploy/deploy.sh exec db psql -U litfinder litfinder`（在容器内运行）；数据库日志：`deploy/deploy.sh logs db` |
 | 回退到旧的提交 | `git checkout 提交 && deploy/deploy.sh`。如果新版本加了迁移，旧版本无法在新的表结构上启动：先用新版本的代码撤销迁移，`deploy/deploy.sh exec web alembic -c backend/alembic.ini downgrade 版本号`（会删除该迁移新增的内容），或者恢复更新前的备份 |
 | 暂停省钱 | EC2 → Instances → Stop；需要时再 Start（Elastic IP 不变） |

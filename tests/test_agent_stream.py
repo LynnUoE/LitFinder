@@ -3,6 +3,7 @@ POST /api/agent-search/stream: the agent's steps as Server-Sent Events, the shar
 agent searches, cancellation when the client goes away, and saving a signed-in user's answers.
 """
 import json
+import logging
 import socket
 import ssl
 import threading
@@ -19,8 +20,8 @@ from agent import ResearchAgent
 from models import AgentRun, SearchHistory, User
 from usage_limits import HOUR, Limit, UsageLimiter
 
-from conftest import (FakeLLM, FakeOpenAlex, answer, completion, give_id_to_another_account, make_work, sign_in,
-                      start_session, tool_call)
+from conftest import (FakeLLM, FakeOpenAlex, answer, clock_free, completion, give_id_to_another_account, make_work,
+                      sign_in, start_session, tool_call)
 
 STREAM = "/api/agent-search/stream"
 SEARCH = {"query": "gnn drug discovery", "from_year": None, "to_year": None,
@@ -76,13 +77,6 @@ def parse_sse(body: str):
     return events
 
 
-def without_timing(body):
-    body = dict(body, metadata=dict(body["metadata"]))
-    body.pop("response_time")
-    body["metadata"].pop("processing_time")
-    return body
-
-
 def test_streams_the_steps_then_the_json_body(client, use_agent, slots):
     use_agent(FakeLLM(script()))
     response = client.post(STREAM, json={"query": "gnn for drug discovery"})
@@ -108,7 +102,8 @@ def test_streams_the_steps_then_the_json_body(client, use_agent, slots):
     assert result["status"] == "success"
     assert set(result) == set(plain) | {"run_id"}
     assert result["run_id"] is None
-    assert without_timing({k: v for k, v in result.items() if k != "run_id"}) == without_timing(plain)
+    assert "response_time" in result and "response_time" in plain
+    assert clock_free({k: v for k, v in result.items() if k != "run_id"}) == clock_free(plain)
     assert all_free(slots)
 
 
@@ -400,10 +395,12 @@ class GatedLLM(FakeLLM):
         return super()._create(**kwargs)
 
 
-def test_a_client_that_goes_away_stops_the_agent(client, use_agent, slots):
+def test_a_client_that_goes_away_stops_the_agent(client, use_agent, slots, caplog):
     # Without the disconnect, the run would make a second LLM call
+    caplog.set_level(logging.INFO)
     llm = use_agent(GatedLLM(script()))
-    response = client.post(STREAM, json={"query": "gnn"}, buffered=False)
+    before = dict(api_server.request_stats)
+    response = client.post(STREAM, json={"query": "gnn for a private topic"}, buffered=False)
     assert next(iter(response.response)) == b": stream opened\n\n"
     worker, = [t for t in threading.enumerate() if t.name == "agent-stream"]
 
@@ -414,6 +411,12 @@ def test_a_client_that_goes_away_stops_the_agent(client, use_agent, slots):
     assert not worker.is_alive()
     assert len(llm.requests) == 1
     assert all_free(slots)
+    # Leaving is what visitors do: not a failure, and not an error line holding their query
+    assert stats_change(before) == {"total_requests": 1, "successful_requests": 0, "failed_requests": 0}
+    assert api_server.request_stats["cancelled_requests"] - before["cancelled_requests"] == 1
+    assert "Agent search cancelled" in caplog.text
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert "private topic" not in caplog.text
 
 
 @pytest.fixture

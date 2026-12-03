@@ -18,5 +18,6 @@ export default defineConfig({
   },
   // base stays '/', so /assets/... resolves on nested routes such as /paper?id=...
   build: { outDir: 'dist', emptyOutDir: true },
-  test: { environment: 'jsdom', setupFiles: ['./src/test/setup.ts'], restoreMocks: true, css: false },
+  // UTC, so the dates and times the tests expect don't depend on the machine's time zone
+  test: { environment: 'jsdom', setupFiles: ['./src/test/setup.ts'], restoreMocks: true, css: false, env: { TZ: 'UTC' } },
 })

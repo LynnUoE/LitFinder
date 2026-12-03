@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Paper } from '../api/types'
@@ -100,6 +100,31 @@ describe('PaperCard', () => {
     await new Promise((resolve) => requestAnimationFrame(resolve))
     expect(card().querySelector('.paper-abstract')).toHaveClass('clamped')
     expect(screen.queryByRole('button', { name: /Show (full abstract|less)/ })).not.toBeInTheDocument()
+  })
+
+  it('offers the full abstract once the card gets too narrow for it (a smaller window, a rotated phone)', async () => {
+    const resized: (() => void)[] = []
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: () => void) {
+          resized.push(callback)
+        }
+        observe() {}
+        disconnect() {}
+      },
+    )
+    let height = 40
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(() => height)
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(66)
+    renderPage(<PaperCard paper={attention} />)
+    await new Promise((resolve) => requestAnimationFrame(resolve))
+    // It fits at first
+    expect(screen.queryByRole('button', { name: 'Show full abstract' })).not.toBeInTheDocument()
+
+    height = 140
+    act(() => resized.forEach((callback) => callback()))
+    expect(screen.getByRole('button', { name: 'Show full abstract' })).toBeVisible()
   })
 
   it('keeps the toggle hidden when the abstract fits, and says when there is none', async () => {
@@ -366,6 +391,101 @@ describe('CollectionPicker', () => {
     const boxes = await within(second).findAllByRole('checkbox')
     expect(boxes.map((box) => box.parentElement?.textContent)).toEqual(['Chapter 1', 'Chapter 2', 'Chapter 3'])
     expect(calls.filter((c) => c.method === 'GET' && c.path === '/api/collections')).toHaveLength(1)
+  })
+
+  it('closes on a click elsewhere, and keeps keyboard focus on its button without scrolling to it', async () => {
+    mockApi({
+      'GET /api/saved/ids': () => json(savedIdsOf()),
+      'GET /api/collections': () => json({ status: 'success', collections: [] }),
+    })
+    const { user } = renderPage(
+      <>
+        <PaperCard paper={attention} />
+        <p>Text further down the page</p>
+      </>,
+      { me: meGithub },
+    )
+    await user.click(summary())
+    await user.click(await screen.findByRole('textbox', { name: 'New collection' }))
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+    await user.click(screen.getByText('Text further down the page'))
+    expect(summary().closest('details')).not.toHaveAttribute('open')
+    await waitFor(() => expect(summary()).toHaveFocus())
+    // The reader may have scrolled far from the button: focusing it mustn't bring it back into view
+    expect(focus).toHaveBeenCalledWith({ preventScroll: true })
+  })
+
+  it("leaves focus alone after a click elsewhere when focus wasn't in it", async () => {
+    mockApi({
+      'GET /api/saved/ids': () => json(savedIdsOf()),
+      'GET /api/collections': () => json({ status: 'success', collections: [] }),
+    })
+    const { user } = renderPage(
+      <>
+        <PaperCard paper={attention} />
+        <p>Text further down the page</p>
+      </>,
+      { me: meGithub },
+    )
+    await user.click(summary())
+    await screen.findByRole('textbox', { name: 'New collection' })
+    act(() => (document.activeElement as HTMLElement | null)?.blur())
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+    await user.click(screen.getByText('Text further down the page'))
+    expect(summary().closest('details')).not.toHaveAttribute('open')
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(focus).not.toHaveBeenCalled()
+  })
+
+  it('closes when keyboard focus moves on past it, leaving focus there', async () => {
+    mockApi({
+      'GET /api/saved/ids': () => json(savedIdsOf()),
+      'GET /api/collections': () => json({ status: 'success', collections: [] }),
+    })
+    const { user } = renderPage(
+      <>
+        <PaperCard paper={attention} />
+        <button type="button">Next thing</button>
+      </>,
+      { me: meGithub },
+    )
+    await user.click(summary())
+    await user.click(await screen.findByRole('textbox', { name: 'New collection' }))
+    await user.tab() // Add, still in the popover
+    expect(summary().closest('details')).toHaveAttribute('open')
+    await user.tab()
+    expect(screen.getByRole('button', { name: 'Next thing' })).toHaveFocus()
+    expect(summary().closest('details')).not.toHaveAttribute('open')
+  })
+
+  it('stays open when a click inside it puts focus on the <main> around it', async () => {
+    const { calls } = mockApi({
+      'GET /api/saved/ids': () => json(savedIdsOf(savedPaper(attention, 3))),
+      'GET /api/collections': () => json({ status: 'success', collections: [collection(1, 'Reading list')] }),
+      'GET /api/saved/:id': () => json({ status: 'success', saved: savedPaper(attention, 3) }),
+      'PUT /api/collections/:id/papers/:savedId': () => json({ status: 'success' }),
+    })
+    // As in the app: a click on something that can't take focus focuses <main>, the nearest
+    // focusable element around it
+    const { user } = renderPage(
+      <main id="main" tabIndex={-1}>
+        <PaperCard paper={attention} />
+      </main>,
+      { me: meGithub },
+    )
+    await waitFor(() => expect(saveToggle()).toHaveAttribute('aria-pressed', 'true'))
+    await user.click(summary())
+    const box = await screen.findByRole('checkbox', { name: 'Reading list' })
+    // The collection's name, not its box
+    await user.click(screen.getByText('Reading list', { selector: 'label' }))
+    expect(summary().closest('details')).toHaveAttribute('open')
+    await waitFor(() => expect(box).toBeChecked())
+    expect(calls.at(-1)).toMatchObject({ method: 'PUT', path: '/api/collections/1/papers/3' })
+
+    // Safari focuses <main> even for a click on a box or button, after focus was in the popover
+    await user.click(screen.getByRole('textbox', { name: 'New collection' }))
+    act(() => screen.getByRole('main').focus())
+    expect(summary().closest('details')).toHaveAttribute('open')
   })
 
   it('closes on Escape and puts focus back on its button', async () => {

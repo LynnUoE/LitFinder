@@ -2,7 +2,7 @@
  * /saved: the saved papers, to read, export as citations or BibTeX, or remove. They are the
  * account's when signed in, else this browser's; a signed-out visitor is asked to sign in.
  */
-import { useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { api } from '../api/client'
 import type { Paper, SavedPaper } from '../api/types'
@@ -159,8 +159,21 @@ function PaperList({ papers, keys, confirmClear }: PaperListProps) {
     toast((await copyText(papers.map(format).join('\n\n'))) ? done : "Couldn't copy to the clipboard")
   }
 
+  // Clear all takes its toolbar (and the focused button) away: keyboard focus goes to the empty
+  // list's link instead of the top of the document
+  const emptyLink = useRef<HTMLAnchorElement>(null)
+  const focusAfterClear = useRef(false)
+  useLayoutEffect(() => {
+    if (!focusAfterClear.current || papers.length > 0) return
+    focusAfterClear.current = false
+    const active = document.activeElement
+    if (!active || active === document.body || active.id === 'main') emptyLink.current?.focus()
+  }, [papers.length])
+
   const clearAll = () => {
-    if (window.confirm(confirmClear)) void saved.clear()
+    if (!window.confirm(confirmClear)) return
+    focusAfterClear.current = true
+    void saved.clear()
   }
 
   return (
@@ -200,7 +213,7 @@ function PaperList({ papers, keys, confirmClear }: PaperListProps) {
             title="Nothing saved yet"
             text="Click the bookmark on any search result to keep it here, then export your list as citations or BibTeX."
           >
-            <Link className="btn btn-primary" to="/">
+            <Link ref={emptyLink} className="btn btn-primary" to="/">
               <Icon name="fas fa-magnifying-glass" /> Find papers
             </Link>
           </StateMessage>

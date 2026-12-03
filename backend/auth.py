@@ -6,9 +6,10 @@ app (a GITHUB_OAUTH_* or GOOGLE_OAUTH_* pair) and a SECRET_KEY; otherwise /api/m
 accounts_enabled: false and everything else works without an account.
 
 The session is Flask's signed cookie: it holds the user's id with a keyed hash of the identity
-they signed in with (so it signs in only that account, whatever happens to ids), a CSRF token,
-and during a sign-in the flow's state, PKCE verifier and where to go afterwards. There is no
-session table, and visitors who never start a sign-in get no cookie. Writes by a signed-in user
+they signed in with (so it signs in only that account, whatever happens to ids), when they signed
+in (a session ends 14 days later, however often the cookie is sent again), a CSRF token, and
+during a sign-in the flow's state, PKCE verifier and where to go afterwards. There is no session
+table, and visitors who never start a sign-in get no cookie. Writes by a signed-in user
 need the CSRF token (X-CSRF-Token, from /api/me) and, when the browser sends one, an Origin equal
 to PUBLIC_URL's.
 
@@ -31,12 +32,12 @@ from flask import Blueprint, current_app, g, jsonify, redirect, request, session
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
-from database import Database, iso
+from database import Database, describe_error, iso
 from models import User
 from oauth import (Identity, OAuthError, OAuthHTTP, Provider, authorization_url, exchange_code, fetch_identity,
                    new_pkce)
 
-SESSION_LIFETIME = timedelta(days=14)  # From sign-in; the cookie is not renewed by later requests
+SESSION_LIFETIME = timedelta(days=14)  # From sign-in (the session's "since"); nothing renews it
 OAUTH_FLOW_TTL = 600  # Seconds a sign-in may take at the provider
 COOKIE_NAME = "litfinder_session"
 SECURE_COOKIE_NAME = "__Host-litfinder_session"
@@ -208,16 +209,30 @@ def identity_hash(key: Any, provider: str, subject: str) -> str:
     return hmac.new(key_bytes, message, hashlib.sha256).hexdigest()[:32]
 
 
+def signed_in_recently(since: Any) -> bool:
+    """
+    Whether a session whose user signed in at `since` (Unix seconds) is still within
+    SESSION_LIFETIME. Measured from the sign-in itself, not from the cookie's signing time: Flask
+    signs the cookie again whenever the session changes (starting another sign-in does that), and
+    that must not make a session last longer.
+    """
+    if not isinstance(since, int) or isinstance(since, bool):
+        return False
+    return time.time() - since <= SESSION_LIFETIME.total_seconds()
+
+
 def session_account() -> Optional[SessionAccount]:
     """
     The account the session was made for, from the signed cookie alone, without asking the
-    database (so a visitor who isn't signed in costs no query); None if there is none. Check it
-    with account_row() before trusting it.
+    database (so a visitor who isn't signed in costs no query); None if there is none, or if the
+    sign-in was more than SESSION_LIFETIME ago. Check it with account_row() before trusting it.
     """
     if not accounts_enabled():
         return None
     user_id, identity = session.get("uid"), session.get("ident")
     if not isinstance(user_id, int) or isinstance(user_id, bool) or not isinstance(identity, str) or not identity:
+        return None
+    if not signed_in_recently(session.get("since")):
         return None
     return SessionAccount(user_id, identity, current_app.secret_key)
 
@@ -242,7 +257,7 @@ def account_row(db_session, account: SessionAccount, lock: bool = False) -> Opti
 def current_user() -> Optional[UserInfo]:
     """
     The signed-in user, or None. A session whose account is gone, whose id now belongs to another
-    account, or that has no identity hash is cleared.
+    account, that has no identity hash or whose sign-in is too long ago is cleared.
     """
     if not accounts_enabled():
         return None
@@ -339,9 +354,8 @@ def _upsert_user(db: Database, identity: Identity) -> int:
 
 
 def log_database_error(what: str, e: Exception) -> None:
-    db = accounts().db
-    message = f"{what}: {type(e).__name__}: {e}"
-    logger.error(db.redact(message) if db is not None else message)
+    # One line, without the SQL and its parameters (a provider's account id, a name)
+    logger.error(describe_error(accounts().db, what, e))
 
 
 # -- endpoints ---------------------------------------------------------------------
@@ -438,6 +452,7 @@ def callback(provider: str):
     session.clear()
     session["uid"] = user_id
     session["ident"] = identity_hash(current_app.secret_key, identity.provider, identity.subject)
+    session["since"] = int(time.time())
     session["csrf"] = secrets.token_urlsafe(32)
     session.permanent = True
     return redirect(state.public_url + safe_next(flow.get("next")))

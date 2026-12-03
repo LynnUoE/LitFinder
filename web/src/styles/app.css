@@ -525,8 +525,9 @@ h1, h2, h3, h4 { line-height: 1.25; margin: 0 0 0.5em; }
 /* React renders into <div id="root">; let header, main and footer stay the body's flex items */
 #root { display: contents; }
 
-/* Focus moved there by script when results arrive marks the place, like a heading: no ring */
-#results-count:focus-visible, .agent-card h2[tabindex="-1"]:focus-visible { outline: none; }
+/* Focus moved there by script (when results arrive, or to <main> on a new page) marks the place,
+   like a heading: no ring */
+#results-count:focus-visible, .agent-card h2[tabindex="-1"]:focus-visible, #main:focus-visible { outline: none; }
 /* Scrolled to when a fresh answer would start above the screen: clear of the sticky header */
 #results-count, .agent-card h2 { scroll-margin-top: 76px; }
 
@@ -717,6 +718,16 @@ dialog.signin-dialog::backdrop { background: rgba(15, 18, 32, 0.45); }
     .site-header.signed-in .site-nav a span.label {
         display: inline; position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
         overflow: hidden; clip: rect(0, 0, 0, 0); border: 0;
+    }
+}
+
+/* The narrowest phones (or a 1280 px window zoomed to 400%): signed in, the name next to the logo
+   makes way for the page links and the account menu, and still names the home link */
+@media (max-width: 380px) {
+    .site-header.signed-in .brand { gap: 0; }
+    .site-header.signed-in .brand-name {
+        position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+        overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
     }
 }
 

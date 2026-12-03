@@ -1,9 +1,10 @@
 /**
  * The pages that need an account (collections, history): a placeholder until it is known who is
  * signed in, "Page not found" when this server doesn't offer sign-in, and a sign-in prompt for a
- * signed-out visitor.
+ * signed-out visitor. The page is keyed by the user, so when another account is signed in (found
+ * out by a refused write, say) it starts again with that account's data, never showing the last one's.
  */
-import type { ReactNode } from 'react'
+import { Fragment, type ReactNode } from 'react'
 import type { Provider } from '../api/types'
 import { useDocumentTitle } from '../lib/useDocumentTitle'
 import { NotFoundPage } from '../pages/NotFoundPage'
@@ -23,7 +24,7 @@ export function SignedInOnly({ title, prompt, children }: SignedInOnlyProps) {
   if (!me) return <div className="container page-title" aria-busy="true" />
   if (!me.accounts_enabled) return <NotFoundPage />
   if (!me.user) return <SignedOutPage title={title} prompt={prompt} providers={me.providers} />
-  return children
+  return <Fragment key={me.user.id}>{children}</Fragment>
 }
 
 function SignedOutPage({ title, prompt, providers }: { title: string; prompt: string; providers: Provider[] }) {

@@ -4,9 +4,10 @@ import App from '../App'
 import { setCsrfToken } from '../api/client'
 import type { Paper } from '../api/types'
 import { STORAGE_KEYS } from '../lib/storage'
-import { meGithub, searchResult } from '../test/fixtures'
+import { meGithub, meGoogle, searchResult } from '../test/fixtures'
 import { json, mockApi, type MockRequest } from '../test/mockApi'
 import { renderPage } from '../test/renderPage'
+import { useAuth } from '../state/auth'
 import { Layout } from './Layout'
 
 afterEach(() => {
@@ -146,6 +147,37 @@ describe('ImportSavedBanner', () => {
     expect(imports(calls)).toHaveLength(2)
     // The first 100 made it; the 50 of the failed batch stay, so a retry sends only those
     expect(storedLocal().map((p) => p.id)).toEqual(papers.slice(100).map((p) => p.id))
+  })
+
+  it('stops when another account is signed in meanwhile, so no batch goes into it', async () => {
+    function CheckWhoIsSignedIn() {
+      const { refresh } = useAuth()
+      return (
+        <button type="button" onClick={() => void refresh()}>
+          Check
+        </button>
+      )
+    }
+    const papers = Array.from({ length: 150 }, (_, i) => localPaper(i))
+    const firstBatch = deferred<void>()
+    const { calls } = server({ firstBatch: firstBatch.promise, routes: { 'GET /api/me': () => json(meGoogle) } })
+    const { user } = renderPage(
+      <Layout>
+        <CheckWhoIsSignedIn />
+      </Layout>,
+      { me: meGithub, savedLocal: papers },
+    )
+    await user.click(screen.getByRole('button', { name: 'Add them to your account' }))
+    // Grace signed in in another tab, and this page finds out while the first batch is on its way
+    await user.click(screen.getByRole('button', { name: 'Check' }))
+    await screen.findByLabelText('Account: Grace Hopper')
+    firstBatch.resolve()
+    await waitFor(() =>
+      expect(toast()).toHaveTextContent('Another account was signed in meanwhile, so the import stopped.'),
+    )
+    expect(imports(calls)).toHaveLength(1)
+    expect(imports(calls)[0].headers.get('X-CSRF-Token')).toBe('test-csrf-token')
+    expect(storedLocal()).toHaveLength(150)
   })
 
   it('runs one import at a time: the Saved page shows the one started under the header', async () => {

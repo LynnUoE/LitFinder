@@ -74,11 +74,16 @@ export function AccountMenu({ user }: { user: User }) {
   const provider = PROVIDERS[user.provider]?.label ?? user.provider
 
   useEffect(() => {
-    // An outside click or Escape closes the menu
+    // An outside click, Escape, or focus moving out of the menu closes it
     const element = menu.current
     if (!element) return
     const onPointerDown = (event: PointerEvent) => {
       if (element.open && !element.contains(event.target as Node)) element.open = false
+    }
+    const onFocusOut = (event: FocusEvent) => {
+      // Tabbing (or clicking) to something outside; not focus that just drops (a click on its text)
+      const next = event.relatedTarget
+      if (element.open && next instanceof Node && !element.contains(next)) element.open = false
     }
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || !element.open) return
@@ -87,9 +92,11 @@ export function AccountMenu({ user }: { user: User }) {
     }
     document.addEventListener('pointerdown', onPointerDown)
     element.addEventListener('keydown', onKeyDown)
+    element.addEventListener('focusout', onFocusOut)
     return () => {
       document.removeEventListener('pointerdown', onPointerDown)
       element.removeEventListener('keydown', onKeyDown)
+      element.removeEventListener('focusout', onFocusOut)
     }
   }, [])
 

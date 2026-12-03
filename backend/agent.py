@@ -41,6 +41,9 @@ EventHandler = Callable[[str, Dict], None]
 # Longest preview string in a tool_finished event
 PREVIEW_CHARS = 160
 
+# The error message of a run that should_stop ended
+CANCELLED = "Cancelled"
+
 SYSTEM_PROMPT = """You are a research assistant that finds academic literature using tools backed by OpenAlex.
 
 How to work:
@@ -118,7 +121,7 @@ class ResearchAgent:
             on_event: Called as on_event(name, data) with progress events, also from the tool
                 threads, so it must be thread-safe. Exceptions it raises are logged and ignored.
             should_stop: Checked before every LLM call; when it returns True the run ends with
-                the error "Cancelled".
+                the error CANCELLED ("Cancelled").
 
         Returns the same dict whether or not on_event is given.
         """
@@ -147,7 +150,7 @@ class ResearchAgent:
         emit("run_started", {"model": self.model, "max_steps": max_steps})
         for step in range(1, max_steps + 1):
             if should_stop is not None and should_stop():
-                return self._error(query, "Cancelled", agent_meta(step - 1), start)
+                return self._error(query, CANCELLED, agent_meta(step - 1), start)
             is_last_step = step == max_steps
             emit("step_started", {"step": step, "final": is_last_step})
             try:

@@ -134,7 +134,7 @@ const NO_ACCOUNT: Account = { userId: null, ids: new Map(), loaded: false, synce
 export function SavedProvider({ children }: { children: ReactNode }) {
   const auth = useAuth()
   const toast = useToast()
-  const { me, handleAuthError, openSignIn, ready: authReady } = auth
+  const { me, handleAuthError, openSignIn, currentUserId, ready: authReady } = auth
   const mode = modeOf(me)
   const userId = me?.user?.id ?? null
 
@@ -189,6 +189,21 @@ export function SavedProvider({ children }: { children: ReactNode }) {
   // Each paper's saves and removals, one after another
   const queues = useRef(new Map<string, Promise<void>>())
   const [version, setVersion] = useState(0)
+
+  /**
+   * Whether `owner` is still the user this page shows and the one signed in. The page's account
+   * changes a render after sign-in state does, so a change queued meanwhile checks both: when
+   * another account has just been signed in (its CSRF token is already in use), it is dropped
+   */
+  const stillSignedIn = useCallback(
+    (owner: number | null) => owner !== null && latestAccount.current.userId === owner && currentUserId() === owner,
+    [currentUserId],
+  )
+  /** Whether no account but `owner` has been signed in since (nobody at all is fine: the error says so) */
+  const noOtherAccount = useCallback(
+    (owner: number | null) => latestAccount.current.userId === owner && (currentUserId() ?? owner) === owner,
+    [currentUserId],
+  )
 
   const updateAccount = useCallback((change: (current: Account) => Account) => {
     const next = change(latestAccount.current)
@@ -283,7 +298,7 @@ export function SavedProvider({ children }: { children: ReactNode }) {
         return next
       })
       const op = async () => {
-        if (latestAccount.current.userId !== owner) return // Signed out meanwhile
+        if (!stillSignedIn(owner)) return // Signed out, or into another account, meanwhile
         if (wasSaved) {
           const savedId = confirmed.current.get(paper.id)
           if (savedId === undefined) return // Its save failed, so there is nothing to remove
@@ -305,7 +320,7 @@ export function SavedProvider({ children }: { children: ReactNode }) {
         }
       }
       void enqueue(paper.id, op, (error, last) => {
-        if (latestAccount.current.userId !== owner) return
+        if (!noOtherAccount(owner)) return
         if (last) showConfirmed(paper.id)
         if (handleAuthError(error)) {
           if (!wasSaved) {
@@ -322,7 +337,7 @@ export function SavedProvider({ children }: { children: ReactNode }) {
       })
       return wasSaved ? 'removed' : 'saved'
     },
-    [enqueue, handleAuthError, openSignIn, setIds, showConfirmed, toast],
+    [enqueue, handleAuthError, noOtherAccount, openSignIn, setIds, showConfirmed, stillSignedIn, toast],
   )
 
   const toggle = useCallback(
@@ -380,11 +395,17 @@ export function SavedProvider({ children }: { children: ReactNode }) {
 
   const runImport = useCallback(
     async (): Promise<ImportSummary> => {
+      const owner = latestAccount.current.userId
       const local = latestLocal.current
       const batches = chunkForImport(local.map(serverSnapshot), IMPORT_LIMITS)
       const summary: ImportSummary = { imported: 0, duplicates: 0, invalid: 0, overLimit: 0, left: local.length, error: null }
       let sent = 0
       for (const batch of batches) {
+        // Into the account the import started for only (signed out, a batch is refused with a 401)
+        if (!noOtherAccount(owner)) {
+          summary.error = new Error('Another account was signed in meanwhile, so the import stopped.')
+          break
+        }
         sent += batch.length
         setImporting({ sent, total: local.length })
         try {
@@ -400,6 +421,10 @@ export function SavedProvider({ children }: { children: ReactNode }) {
       }
       // The counts don't say which papers made it: ask the account, and keep in the browser only
       // the papers it doesn't have (invalid ones, those over the limit, those never sent)
+      if (!noOtherAccount(owner)) {
+        dismissImport()
+        return summary
+      }
       try {
         const { saved } = await api.saved.ids()
         confirmed.current = new Map(saved.map(({ paper_id, saved_id }) => [paper_id, saved_id]))
@@ -416,7 +441,7 @@ export function SavedProvider({ children }: { children: ReactNode }) {
       if (summary.error) handleAuthError(summary.error)
       return summary
     },
-    [commitLocal, dismissImport, handleAuthError, updateAccount],
+    [commitLocal, dismissImport, handleAuthError, noOtherAccount, updateAccount],
   )
 
   const importLocal = useCallback((): Promise<ImportSummary> => {
@@ -434,9 +459,9 @@ export function SavedProvider({ children }: { children: ReactNode }) {
     if (known) return known
     const owner = latestAccount.current.userId
     const { collections } = await api.collections.list()
-    if (latestAccount.current.userId === owner) updateAccount((current) => ({ ...current, collections }))
+    if (stillSignedIn(owner)) updateAccount((current) => ({ ...current, collections }))
     return collections
-  }, [updateAccount])
+  }, [stillSignedIn, updateAccount])
 
   const updateCollections = useCallback(
     (change: Collection[] | null | ((current: Collection[] | null) => Collection[] | null)) =>

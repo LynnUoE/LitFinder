@@ -15,7 +15,7 @@ export function Header() {
           <span className="brand-mark">
             <Icon name="fas fa-book-open" />
           </span>
-          LitFinder
+          <span className="brand-name">LitFinder</span>
         </Link>
         <div className="header-right">
           <nav className="site-nav" aria-label="Main">

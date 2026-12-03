@@ -2,7 +2,7 @@
  * /collections/:id: one collection's papers, the most recently added first, to read, export or
  * take out of the collection (they stay saved).
  */
-import { useEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router'
 import { ApiError, api } from '../api/client'
 import type { Collection, Paper, SavedPaper } from '../api/types'
@@ -54,7 +54,9 @@ function CollectionView() {
   // After a paper is taken out, the card (by index) whose button takes keyboard focus
   const focusAfterRemove = useRef<number | null>(null)
 
-  useEffect(() => {
+  // A layout effect, so focus moves in the same commit that removes the card: a second removal that
+  // finishes before a passive effect would run can't take this one's place first
+  useLayoutEffect(() => {
     // Once the list without the paper is on screen: the next card's button, else the page's first link
     const index = focusAfterRemove.current
     if (index === null) return

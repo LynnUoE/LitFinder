@@ -1,7 +1,7 @@
 /**
  * /collections: the signed-in user's collections of saved papers, to create, rename and delete.
  */
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { Link } from 'react-router'
 import { api } from '../api/client'
 import type { Collection } from '../api/types'
@@ -13,6 +13,7 @@ import { useApiEffect } from '../lib/useApiEffect'
 import { useDocumentTitle } from '../lib/useDocumentTitle'
 import { useAuth } from '../state/auth'
 import { useSaved } from '../state/saved'
+import { useToast } from '../state/toast'
 
 export const COLLECTIONS_PROMPT = 'Sign in to group your saved papers into collections'
 
@@ -38,6 +39,7 @@ function Collections() {
   useDocumentTitle('Collections · LitFinder')
   const { handleAuthError } = useAuth()
   const { updateCollections } = useSaved()
+  const toast = useToast()
   const [view, setView] = useState<View>({ kind: 'loading' })
   const [attempt, setAttempt] = useState(0)
   const [name, setName] = useState('')
@@ -63,7 +65,8 @@ function Collections() {
     [attempt, handleAuthError, updateCollections],
   )
 
-  useEffect(() => {
+  // A layout effect, so focus moves in the same commit that removes the row (see CollectionPage)
+  useLayoutEffect(() => {
     // Once the list without the deleted row is on screen
     const index = focusAfterDelete.current
     if (index === null) return
@@ -112,6 +115,8 @@ function Collections() {
     const done = await change(async () => {
       const { collection } = await api.collections.create(name)
       show((current) => [...current.filter((c) => c.id !== collection.id), collection])
+      // The new row may be anywhere in the list, out of sight: say it
+      toast(`Created "${collection.name}"`)
     })
     if (done) setName('')
   }
@@ -131,6 +136,7 @@ function Collections() {
       // The row (and its focused Delete button) goes: the next row's link takes focus
       focusAfterDelete.current = collections.length > 1 ? index : -1
       show((current) => current.filter((c) => c.id !== collection.id))
+      toast(`Deleted "${collection.name}"`)
     })
     if (!done) focusAfterDelete.current = null
   }
@@ -257,6 +263,8 @@ function CollectionRow({ collection, busy, problem, onRename, onDelete, onStopEd
               ref={renameButton}
               type="button"
               className="btn btn-ghost btn-sm"
+              // Each row's buttons are named with its collection, so they can be told apart
+              aria-label={`Rename ${collection.name}`}
               aria-disabled={busy}
               onClick={() => {
                 if (!busy) setEditing(collection.name)
@@ -264,7 +272,13 @@ function CollectionRow({ collection, busy, problem, onRename, onDelete, onStopEd
             >
               <Icon name="fas fa-pen" /> Rename
             </button>
-            <button type="button" className="btn btn-ghost btn-sm" aria-disabled={busy} onClick={onDelete}>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              aria-label={`Delete ${collection.name}`}
+              aria-disabled={busy}
+              onClick={onDelete}
+            >
               <Icon name="far fa-trash-can" /> Delete
             </button>
           </div>

@@ -148,11 +148,22 @@ function Abstract({
   useEffect(() => {
     const element = paragraph.current
     if (!element) return
-    // Measure after layout; the clamp hides the overflow, so a taller content box means cut-off text
-    const frame = requestAnimationFrame(() => {
-      if (element.scrollHeight > element.clientHeight + 2) setClipped(true)
-    })
-    return () => cancelAnimationFrame(frame)
+    // Measure after layout; the clamp hides the overflow, so a taller content box means cut-off text.
+    // Again whenever that can change: the card gets narrower (a smaller window, a rotated phone) or
+    // the web font arrives
+    let active = true
+    const measure = () => {
+      if (active && element.scrollHeight > element.clientHeight + 2) setClipped(true)
+    }
+    const frame = requestAnimationFrame(measure)
+    const resized = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+    resized?.observe(element)
+    void document.fonts?.ready.then(measure)
+    return () => {
+      active = false
+      cancelAnimationFrame(frame)
+      resized?.disconnect()
+    }
   }, [text])
 
   if (!text) return <p className="paper-abstract missing">No abstract available in OpenAlex.</p>

@@ -13,7 +13,7 @@ export const STORAGE_KEYS = {
   saved: 'litfinder_saved',
   /** localStorage: RecentSearch[], newest first, at most 6 */
   recent: 'litfinder_recent',
-  /** sessionStorage: {[paperId]: Paper} seen in results, for the detail page's instant render */
+  /** sessionStorage: {[paperId]: Paper} seen in results, for the detail page's instant render; the newest 200 */
   seen: 'litfinder_seen',
   /** sessionStorage: {[history entry key]: scrollY} */
   scroll: 'litfinder_scroll',
@@ -23,10 +23,17 @@ export const STORAGE_KEYS = {
   importDismissed: 'litfinder_import_dismissed',
   /** sessionStorage: a paper to save after sign-in */
   pendingSave: 'litfinder_pending_save',
+  /** sessionStorage: the keys of the cached results (resultCacheKey), oldest first */
+  cachedResults: 'litfinder_cached_results',
 } as const
 
+const RESULT_PREFIX = 'litfinder_result:'
+
 /** sessionStorage key of a results page's cached response; `search` is location.search */
-export const resultCacheKey = (search: string): string => `litfinder_result:${search}`
+export const resultCacheKey = (search: string): string => `${RESULT_PREFIX}${search}`
+
+/** How many results cacheResult keeps */
+export const MAX_CACHED_RESULTS = 20
 
 export interface RecentSearch {
   query: string
@@ -115,9 +122,49 @@ export function isRecentSearch(value: unknown): value is RecentSearch {
   return isRecord(value) && typeof value.query === 'string' && (value.mode === 'search' || value.mode === 'agent')
 }
 
+// ---------------------------------------------------------------- cached results
+
+/** The keys of every cached result in this tab's sessionStorage */
+function cachedResultKeys(): string[] {
+  try {
+    const storage = window.sessionStorage
+    const keys: string[] = []
+    for (let i = 0; i < storage.length; i += 1) {
+      const key = storage.key(i)
+      if (key?.startsWith(RESULT_PREFIX)) keys.push(key)
+    }
+    return keys
+  } catch {
+    return []
+  }
+}
+
+/**
+ * Cache a results page's response under `key` (resultCacheKey), keeping the newest 20 results;
+ * when storage is full, older results make room. False if it couldn't be stored even then.
+ */
+export function cacheResult(key: string, value: unknown): boolean {
+  const present = new Set(cachedResultKeys())
+  const listed = readList(STORAGE_KEYS.cachedResults, (k): k is string => typeof k === 'string', 'session')
+  // Oldest first: results cached before the list was kept, then the listed ones
+  const order = [...[...present].filter((k) => !listed.includes(k)), ...listed.filter((k) => present.has(k))].filter(
+    (k) => k !== key,
+  )
+  const evict = () => removeItem(order.shift() as string, 'session')
+  while (order.length >= MAX_CACHED_RESULTS) evict()
+  let stored = writeJson(key, value, 'session')
+  while (!stored && order.length > 0) {
+    evict()
+    stored = writeJson(key, value, 'session')
+  }
+  writeJson(STORAGE_KEYS.cachedResults, stored ? [...order, key] : order, 'session')
+  return stored
+}
+
 // ---------------------------------------------------------------- recent searches and seen papers
 
 const MAX_RECENT = 6
+const MAX_SEEN = 200
 
 /** Put a search at the front of this browser's recent searches (one entry per query, at most 6) */
 export function addRecentSearch(query: string, mode: SearchMode): void {
@@ -125,10 +172,20 @@ export function addRecentSearch(query: string, mode: SearchMode): void {
   writeJson(STORAGE_KEYS.recent, [{ query, mode }, ...recent].slice(0, MAX_RECENT))
 }
 
-/** Remember papers shown in results, so the detail page can render them before its request returns */
+/**
+ * Remember papers shown in results, so the detail page can render them before its request returns;
+ * the newest 200 are kept
+ */
 export function rememberSeen(papers: Paper[]): void {
   const seen = readMap(STORAGE_KEYS.seen, isPaper, 'session')
-  for (const paper of papers) if (paper.id) seen[paper.id] = paper
+  for (const paper of papers) {
+    if (!paper.id) continue
+    // Re-inserting moves the paper to the end, so the oldest come first when trimming
+    delete seen[paper.id]
+    seen[paper.id] = paper
+  }
+  const ids = Object.keys(seen)
+  for (const old of ids.slice(0, Math.max(0, ids.length - MAX_SEEN))) delete seen[old]
   writeJson(STORAGE_KEYS.seen, seen, 'session')
 }
 

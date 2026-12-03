@@ -141,13 +141,13 @@ alembic -c backend/alembic.ini upgrade head && alembic -c backend/alembic.ini ch
 - **History**（历史）列出你的检索。流水线检索会带着原来的过滤条件重新打开，Agent 检索会打开保存的结果而不再运行 Agent（**Run again** 会重新运行）。首页的最近检索也来自历史。
 - 登录前保存在浏览器中的论文，登录后会提示导入账号。只有账号里已经有的论文才会从浏览器中移除；账号收不下的论文（没有 id 的论文，或超过 2,000 篇上限的论文）会留在浏览器中，Saved 页面会提供添加或移除它们的选项。
 - 未登录的访客仍可以查看、导出和移除之前保存在浏览器中的论文。收藏新论文时会提示先登录，登录后立即收藏这篇论文。
-- 会话自登录起 14 天有效。会话结束后，页面会在原处显示为未登录状态，并提供重新登录的入口。在另一个标签页重新登录后，已打开的页面会在下一次保存改动时接上新的会话。
+- 会话自登录起 14 天有效。会话结束后，页面会在原处显示为未登录状态，并提供重新登录的入口。在另一个标签页重新登录后，已打开的页面会在下一次保存改动时接上新的会话；如果那个标签页登录的是另一个账号，页面会切换到那个账号，而这次改动不会保存。
 
 **登录流程。** `/api/auth/<github|google>/login` 带着随机的 `state` 和 PKCE challenge（S256）把浏览器重定向到服务商，两者都与这个浏览器的会话 cookie 绑定；服务商再把浏览器送回 `/api/auth/<provider>/callback`。随后服务器用 client secret 和 PKCE verifier 兑换授权码，读取一次用户的公开资料，然后丢弃服务商的 token。GitHub 不申请任何 scope（只读公开资料），Google 只申请 `openid profile`；不申请邮箱。
 
 - **保存的内容：** 服务商、服务商为该账号分配的 id、显示名称、GitHub 用户名、头像地址（只保留 GitHub 或 Google 头像域名下的地址），以及注册和最近登录时间；还有该用户收藏的论文（每篇附一份论文信息的副本）、收藏夹、检索记录（查询、过滤条件和结果数）和成功的 Agent 结果。**不保存：** 邮箱、密码、服务商的 token、IP 地址、未登录访客的检索，以及失败或被取消的 Agent 检索。
 - **GitHub 登录和 Google 登录是两个独立的账号**，即使是同一个人也不会合并；账号从不按邮箱关联。
-- **会话**使用 Flask 的签名 cookie，登录后 14 天内有效。cookie 中保存用户 id，以及以 `SECRET_KEY` 为密钥对登录身份计算出的哈希。服务器会用这两项核对账号，所以会话只会登录创建它的那个账号，即使这个 id 后来属于另一个账号（例如恢复数据库备份之后）。从未发起登录的访客不会收到 cookie。cookie 的名称和属性取决于 `PUBLIC_URL`：
+- **会话**使用 Flask 的签名 cookie，登录后 14 天内有效。cookie 中保存用户 id，以及以 `SECRET_KEY` 为密钥对登录身份计算出的哈希。服务器会用这两项核对账号，所以会话只会登录创建它的那个账号，即使这个 id 后来属于另一个账号（例如恢复数据库备份之后）。cookie 中还保存登录的时间，14 天从这时算起，所以之后再次写入的 cookie（例如又发起一次登录时）也不会因此延长有效期。从未发起登录的访客不会收到 cookie。cookie 的名称和属性取决于 `PUBLIC_URL`：
 
   | `PUBLIC_URL` | Cookie | 属性 |
   |---|---|---|
@@ -432,10 +432,10 @@ claude mcp add litfinder -s user -- /absolute/path/to/.venv/bin/python /absolute
 | `PUT`、`DELETE /api/collections/{id}/papers/{saved_id}` | 把一篇收藏的论文放进收藏夹，或移出；重复请求不会改变结果 |
 | `GET /api/history?limit=50&before={id}` | 用户的检索历史，最新的在前，每次 `limit`（1-100）条；把 `next_before` 作为 `before` 传入即可取下一页。Agent 检索带 `agent_run_id` |
 | `DELETE /api/history/{id}`、`DELETE /api/history` | 从历史中删除一次检索（连同它的 Agent 结果），或清空历史 |
-| `GET /api/agent-runs/{run_id}` | 一次保存下来的 Agent 结果：当时推送的 `result` 事件，带 `run_id` |
+| `GET /api/agent-runs/{run_id}` | 一次保存下来的 Agent 结果：`run` 里有它的 `id`、`created_at` 和 `query`，`result` 里是当时推送的 `result` 事件，带 `run_id` |
 | `GET /api/health_check` | 健康状态、请求统计和用量。同时检查 LLM 服务商是否接受 API key（不产生费用，最多每 5 分钟一次），设置了 `DATABASE_URL` 时还检查数据库能否响应（`checks.db`，[数据库](#数据库)）；任一项失败（例如 key 过期）时返回 `503` 和 `"status": "unhealthy"` |
 
-收藏与历史接口（`/api/saved`、`/api/collections`、`/api/history`、`/api/agent-runs`）需要登录，并且只会读取或修改当前用户自己的数据，所以访问其他用户的 id 返回 `404`。它们不花费 API 额度，因此没有用量限制。登录用户的流水线检索（`POST /api/search`）或 Agent 检索（`POST /api/agent-search/stream`）成功后会记入历史，事件流会在发送 `result` 事件之前保存 Agent 的结果。重复最近一次流水线检索（查询和过滤条件相同）时更新那条记录而不是新增一条，而每次成功的 Agent 检索都会新增一条记录并保存其结果。`POST /api/agent-search` 不记录任何内容，未登录访客的检索也不会被记录。
+收藏与历史接口（`/api/saved`、`/api/collections`、`/api/history`、`/api/agent-runs`）需要登录，并且只会读取或修改当前用户自己的数据，所以访问其他用户的 id 返回 `404`。它们不花费 API 额度，因此没有用量限制。登录用户的流水线检索（`POST /api/search`）或 Agent 检索（`POST /api/agent-search/stream`）成功后会记入历史，事件流会在发送 `result` 事件之前保存 Agent 的结果。流水线检索与历史中最新的一条记录相同（查询和过滤条件都相同）时，更新那条记录而不是新增一条；而每次成功的 Agent 检索都会新增一条记录并保存其结果。`POST /api/agent-search` 不记录任何内容，未登录访客的检索也不会被记录。
 
 出错时返回的 JSON 包含 `status: "error"` 和 `message`。LLM 或 OpenAlex 出错返回 `502`，找不到论文或对不存在的 `/api/...` 路径发 GET 请求返回 `404`（对不存在的路径发 POST、PUT 或 DELETE 请求返回 `405`），输入不合法返回 `400` 或 `422`，超出用量限制返回 `429`，带 `Retry-After` 响应头，响应体里有 `code: "rate_limited"` 和 `retry_after`（秒）。已有 6 个 Agent 检索在运行时，Agent 接口返回 `503`，带 `code: "busy"`、`retry_after: 30` 和 `Retry-After: 30`。账号以及收藏与历史接口的错误也带 `code`：`400` 为 `validation`（message 会指出是哪个字段），`401` 为 `unauthenticated`，`403` 为 `csrf`，`404` 为 `not_found`，`409` 为 `conflict`（收藏夹名称已被使用）或 `limit`（达到数量上限），`503` 为 `accounts_disabled` 或 `unavailable`（数据库不可用）。请求体超过 2 MB 时返回 `413` 和 `code: "too_large"`。JSON 格式的 API 响应都带 `Cache-Control: no-store`。
 
@@ -447,20 +447,20 @@ pytest                      # 后端
 npm --prefix web test       # 前端（先运行 npm --prefix web ci）
 ```
 
-616 个后端测试离线运行，大约 3 秒完成，用假的 LLM、OpenAlex、reranker、流水线检索器和 OAuth 客户端替代真实服务。测试不使用 `backend/.env` 里的 LLM 和 OpenAlex key，并把 LLM 指向本机一个没有服务监听的端口，因此不会花费 API 额度。365 个前端测试（Vitest 和 React Testing Library）在 jsdom 中运行，`fetch` 被替换成测试桩，大约 6 秒完成。覆盖范围：
+648 个后端测试离线运行，大约 4 秒完成（其中 13 个检查 PostgreSQL 的行锁，在默认的 SQLite 上跳过），用假的 LLM、OpenAlex、reranker、流水线检索器和 OAuth 客户端替代真实服务。测试不使用 `backend/.env` 里的 LLM 和 OpenAlex key，并把 LLM 指向本机一个没有服务监听的端口，因此不会花费 API 额度。389 个前端测试（Vitest 和 React Testing Library）在 jsdom 中运行，`fetch` 被替换成测试桩，大约 7 秒完成。覆盖范围：
 
 - 检索：语义搜索、关键词检索式融合、重复论文合并、过滤条件、重排、引用先验、引文扩展、各策略的默认配置、OpenAlex 额度用尽和请求超时、不暴露 API key 的 OpenAlex 请求错误
 - 评测指标
 - 健康检查中的 API key 检查：缓存、key 被拒绝、无法判断的情况
 - 数据库：连接地址的处理（从不暴露密码）、每张表、级联删除、复合外键以及唯一约束和 CHECK 约束、迁移的升级和回退（以及迁移与模型一致）、启动时迁移、健康检查中的数据库检查
-- 登录：GitHub 和 Google 的 OAuth 流程（重定向参数、`state`、PKCE、回调的各种失败情况、回调不能重放、登录后只跳转到本站页面）、http 和 https 下会话 cookie 的名称和属性、CSRF token 和 `Origin` 检查、`/api/me`、退出登录（当时仍在进行的请求不会撤销它）、删除账号及其全部数据（它的 id 不会再分给以后的账号）、会话只会登录创建它的那个账号（恢复数据库后分到同一个 id 的另一个账号不会被登录，身份哈希缺失或不符的会话不登录任何账号）、头像和资料的清理、账号配置的检查，以及日志中从不出现授权码、token 或 secret
-- 收藏与历史接口：每个接口的登录、CSRF 和 `Origin` 检查，每个用户只能看到自己的论文、收藏夹、历史和 Agent 结果，重复收藏，收藏副本的字段规则，2,000 篇论文和 100 个收藏夹的上限，导入的计数和 `saved_at`，收藏夹名称，收藏夹成员，历史分页，检索的记录（只记录登录用户、只记入会话所属的账号、只保留允许的过滤条件、重复的流水线检索更新原记录，以及记录失败时检索结果不变），以及删除账号时一并删除这些数据
+- 登录：GitHub 和 Google 的 OAuth 流程（重定向参数、`state`、PKCE、回调的各种失败情况、回调不能重放、登录后只跳转到本站页面）、http 和 https 下会话 cookie 的名称和属性、CSRF token 和 `Origin` 检查、`/api/me`、退出登录（当时仍在进行的请求不会撤销它）、删除账号及其全部数据（它的 id 不会再分给以后的账号）、会话只会登录创建它的那个账号（恢复数据库后分到同一个 id 的另一个账号不会被登录，身份哈希缺失或不符的会话不登录任何账号）、会话在登录 14 天后结束（即使 cookie 又被写入过）、头像和资料的清理、账号配置的检查，以及日志中从不出现授权码、token、secret，也不出现失败查询的 SQL 和数据
+- 收藏与历史接口：每个接口的登录、CSRF 和 `Origin` 检查，每个用户只能看到自己的论文、收藏夹、历史和 Agent 结果，重复收藏，收藏副本的字段规则，2,000 篇论文和 100 个收藏夹的上限，导入的计数和 `saved_at`，收藏夹名称，收藏夹成员，历史分页，检索的记录（只记录登录用户、只记入会话所属的账号、只保留允许的过滤条件、重复的流水线检索更新原记录，以及记录失败时检索结果不变），同一用户的写操作（包括删除和检索记录）依次进行（在 PostgreSQL 上），账号在请求期间被删除时的写操作，以及删除账号时一并删除这些数据
 - API 路由：对不存在的 `/api` 路径发 GET 请求返回 JSON `404`，`405` 响应带 `Allow` 头，请求体超过 2 MB 返回 JSON `413`，JSON API 响应带 `Cache-Control: no-store`，每个花费 API 额度的接口都有用量限制
 - 前端页面的提供：前端路由以及其他解析到 `index.html` 的地址都返回带 Content-Security-Policy 的 HTML 外壳，带哈希的静态资源长期缓存，缺失的文件返回 `404`，`.html` 页面地址以 `301` 重定向并保留查询参数
-- Web 应用：格式化和引用导出、URL 参数、浏览器存储、API 客户端、读取 Agent 事件流（帧和字符被拆到不同数据块时）、搜索框（包括输入法输入）、滚动位置恢复、实时的 Agent 执行时间线，以及首页、结果页、论文页和收藏页；账号相关：登录和退出、未登录访客看到的页面、收藏到账号（立即显示、被拒绝时撤销）、登录后立即收藏之前点过的论文、分批导入浏览器中的论文（只移除账号里已有的论文）、收藏夹和收藏夹选择器、检索历史、保存的 Agent 结果、会话结束，以及在另一个标签页重新登录的情况
+- Web 应用：格式化和引用导出、URL 参数、浏览器存储、API 客户端、读取 Agent 事件流（帧和字符被拆到不同数据块时）、搜索框（包括输入法输入）、滚动位置恢复、实时的 Agent 执行时间线，以及首页、结果页、论文页和收藏页；账号相关：登录和退出、未登录访客看到的页面、收藏到账号（立即显示、被拒绝时撤销）、登录后立即收藏之前点过的论文、分批导入浏览器中的论文（只移除账号里已有的论文）、收藏夹和收藏夹选择器、检索历史、保存的 Agent 结果、会话结束、在另一个标签页重新登录的情况（改动绝不会改发到另一个账号，页面会切换到那个账号）、删除内容和切换页面后的键盘焦点与读屏提示，以及缓存结果的数量上限
 - 工具 schema 和参数校验
 - Agent 循环：`tool_call_id` 对应关系、并行调用、编造的 ID、强制最后一步作答、API 出错
-- Agent 事件流：事件顺序、并行工具调用发出的事件、最终结果不变、无论哪里出错都以 `result` 或 `error` 事件结束、心跳、客户端断开后停止（无论写入是否已失败）、同时运行的 Agent 检索数量上限、保存登录用户的 Agent 结果（只存入会话所属的账号，在保存时核对；保存失败时结果照常送达）
+- Agent 事件流：事件顺序、并行工具调用发出的事件、最终结果不变、无论哪里出错都以 `result` 或 `error` 事件结束、心跳、客户端断开后停止（无论写入是否已失败；日志和统计中与失败分开记录）、同时运行的 Agent 检索数量上限、保存登录用户的 Agent 结果（只存入会话所属的账号，在保存时核对；保存失败时结果照常送达）
 - Structured Outputs 的降级逻辑
 - MCP server（通过 SDK 的进程内客户端测试）
 - GitHub 工具：搜索条件、结果格式、参数校验、限流等 API 错误
@@ -542,7 +542,7 @@ Web 应用由 gunicorn 运行（`backend/wsgi.py`）。应用启动失败时（�
 
 **CI/CD。** GitHub Actions workflow（`.github/workflows/ci.yml`）在每个 pull request 和每次推送到 `main` 时运行：检查数据库迁移与模型是否一致，并在 PostgreSQL 上跑后端测试；对前端做类型检查、lint、测试和构建；构建 Docker 镜像并检查镜像里的应用能提供前端页面和 API，Agent 事件流经过生产环境的 Caddyfile 时不被压缩、逐个事件到达，客户端断开后 Agent 不再开始新的 LLM 调用，应用启动时会迁移 PostgreSQL 数据库，以及配置了 OAuth 应用时能带着 `state` 和 PKCE 发起 GitHub 登录（不会连接 GitHub），并对请求收藏论文的未登录访客返回 `401`。三项在 `main` 上都通过后，它通过 SSH 把这个提交部署到服务器，再检查线上站点的健康检查接口。workflow 使用的 SSH 密钥只能执行 `deploy/ci-deploy.sh`，而这个脚本只部署 `main` 上的提交。自动部署默认关闭，需要先完成配置（[部署指南第 7 节](docs/deploy-ec2.zh-CN.md#7-自动部署cicd)）。
 
-不用 Docker 的话，用 gunicorn 运行应用并只绑定本机回环地址（`gunicorn --chdir backend --threads 16 --timeout 180 --graceful-timeout 30 -b 127.0.0.1:5001 wsgi:app`），前面再放一个 Nginx。Flask 同时提供构建好的前端和 API，所以 Nginx 把所有路径都反向代理给它，并对 Agent 事件流（`/api/agent-search/stream`）关闭缓冲和 gzip；`config/nginx.conf` 是一份示例配置。前端通过同源路径 `/api` 调用接口，所以放在反向代理后面无需修改。
+不用 Docker 的话，先安装 gunicorn（`pip install gunicorn`；只有 Docker 镜像里自带），用它运行应用并只绑定本机回环地址（`gunicorn --chdir backend --threads 16 --timeout 180 --graceful-timeout 30 -b 127.0.0.1:5001 wsgi:app`），前面再放一个 Nginx。部署在公网时，还要在 `backend/.env` 里设置 `USAGE_LIMITS=true`（用量限制默认关闭）、`TRUST_PROXY=true`（客户端 IP 取自 Nginx 的 `X-Forwarded-For`）和留空的 `CORS_ORIGINS=`（不允许其他网站调用 API），与 Docker 部署时 `deploy/docker-compose.prod.yml` 的设置相同。Flask 同时提供构建好的前端和 API，所以 Nginx 把所有路径都反向代理给它，并对 Agent 事件流（`/api/agent-search/stream`）关闭缓冲和 gzip；`config/nginx.conf` 是一份示例配置。前端通过同源路径 `/api` 调用接口，所以放在反向代理后面无需修改。
 
 ## 已知局限和后续计划
 

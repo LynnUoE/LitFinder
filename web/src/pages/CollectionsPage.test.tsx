@@ -74,6 +74,8 @@ describe('CollectionsPage', () => {
     await user.click(screen.getByRole('button', { name: 'Create' }))
     await waitFor(() => expect(names()).toEqual(['Chapter 2: related work', 'Thesis']))
     expect(input).toHaveValue('')
+    // The new row may be out of sight: a status message says it was made
+    expect(screen.getByRole('status')).toHaveTextContent('Created "Chapter 2: related work"')
     const post = calls.find((c) => c.method === 'POST')
     expect(post?.body).toEqual({ name: 'Chapter 2: related work' })
     expect(post?.headers.get('X-CSRF-Token')).toBe('test-csrf-token')
@@ -92,7 +94,7 @@ describe('CollectionsPage', () => {
         json({ status: 'success', collection: collection(1, (body as { name: string }).name, 3) }),
     })
     const { user } = renderPage(<CollectionsPage />, { route: '/collections', me: meGithub })
-    await user.click(await screen.findByRole('button', { name: 'Rename' }))
+    await user.click(await screen.findByRole('button', { name: 'Rename Thesis' }))
     const input = screen.getByRole('textbox', { name: 'New name for Thesis' })
     expect(input).toHaveFocus()
     await user.clear(input)
@@ -114,7 +116,7 @@ describe('CollectionsPage', () => {
     })
     const { user } = renderPage(<CollectionsPage />, { route: '/collections', me: meGithub })
     await waitFor(() => expect(rows()).toHaveLength(2))
-    await user.click(within(rows()[1]).getByRole('button', { name: 'Rename' }))
+    await user.click(within(rows()[1]).getByRole('button', { name: 'Rename Thesis' }))
     const input = screen.getByRole('textbox', { name: 'New name for Thesis' })
     await user.clear(input)
     await user.type(input, 'Ideas{Enter}')
@@ -156,16 +158,23 @@ describe('CollectionsPage', () => {
     })
     const { user } = renderPage(<CollectionsPage />, { route: '/collections', me: meGithub })
     await waitFor(() => expect(rows()).toHaveLength(2))
-    await user.click(within(rows()[1]).getByRole('button', { name: 'Delete' }))
+    await user.click(within(rows()[1]).getByRole('button', { name: 'Delete Ideas' }))
     expect(confirm).toHaveBeenCalledWith('Delete the collection "Ideas"? Its papers stay saved.')
     expect(calls.some((c) => c.method === 'DELETE')).toBe(false)
 
     confirm.mockReturnValue(true)
-    await user.click(within(rows()[1]).getByRole('button', { name: 'Delete' }))
+    await user.click(within(rows()[1]).getByRole('button', { name: 'Delete Ideas' }))
     await waitFor(() => expect(rows()).toHaveLength(1))
     expect(calls.at(-1)).toMatchObject({ method: 'DELETE', path: '/api/collections/2' })
     // Its row went with the focused button: the row now in its place (here the one before) takes focus
     expect(within(rows()[0]).getByRole('link')).toHaveFocus()
+    expect(screen.getByRole('status')).toHaveTextContent('Deleted "Ideas"')
+
+    // The last one: focus goes to the box for a new collection
+    await user.click(within(rows()[0]).getByRole('button', { name: 'Delete Thesis' }))
+    await waitFor(() => expect(rows()).toHaveLength(0))
+    expect(screen.getByRole('textbox', { name: 'Name of the new collection' })).toHaveFocus()
+    expect(screen.getByRole('status')).toHaveTextContent('Deleted "Thesis"')
   })
 
   it('shows the sign-in prompt, where the reader is, when the session has ended', async () => {

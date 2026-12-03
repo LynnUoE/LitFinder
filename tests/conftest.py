@@ -18,6 +18,7 @@ TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "")
 
 import copy
 import json
+import time
 from types import SimpleNamespace
 from typing import Dict, List, Optional
 
@@ -125,6 +126,23 @@ def completion(content: Optional[str] = None, tool_calls: Optional[List] = None)
         choices=[SimpleNamespace(message=message)],
         usage=SimpleNamespace(prompt_tokens=100, completion_tokens=20),
     )
+
+
+def clock_free(result: Dict) -> Dict:
+    """
+    An agent result without what the clock decides, so two runs of the same script compare equal:
+    response_time, metadata.processing_time and each trace entry's duration_ms (a fake tool call
+    usually takes 0 ms, but a thread switch can make it a few)
+    """
+    result = dict(result, metadata=dict(result["metadata"]))
+    result.pop("response_time", None)
+    result["metadata"].pop("processing_time", None)
+    if isinstance(result.get("agent"), dict):
+        trace = result["agent"].get("trace") or []
+        assert all(isinstance(entry.get("duration_ms"), int) and entry["duration_ms"] >= 0 for entry in trace)
+        result["agent"] = dict(result["agent"], trace=[{k: v for k, v in entry.items() if k != "duration_ms"}
+                                                      for entry in trace])
+    return result
 
 
 def answer(papers: List[str], summary: str = "Found papers.", authors: Optional[List[str]] = None) -> SimpleNamespace:
@@ -323,6 +341,7 @@ def start_session(client, user_id: int, provider: str = "github", subject: str =
     with client.session_transaction() as session:
         session["uid"] = user_id
         session["ident"] = auth.identity_hash(client.application.secret_key, provider, subject)
+        session["since"] = int(time.time())
         session["csrf"] = "csrf-test"
         session.permanent = True
 

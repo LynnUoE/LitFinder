@@ -57,6 +57,27 @@ describe('Sign in', () => {
 })
 
 describe('AccountMenu', () => {
+  it('closes when keyboard focus moves on past it', async () => {
+    mockApi({ 'GET /api/saved/ids': ids })
+    const { user } = renderPage(
+      <>
+        <Header />
+        <button type="button">On the page</button>
+      </>,
+      { me: meGithub },
+    )
+    await user.click(screen.getByLabelText('Account: Ada Lovelace'))
+    const menu = screen.getByLabelText('Account: Ada Lovelace').closest('details') as HTMLDetailsElement
+    expect(menu.open).toBe(true)
+    await user.tab()
+    expect(screen.getByRole('button', { name: 'Sign out' })).toHaveFocus()
+    await user.tab()
+    expect(menu.open).toBe(true)
+    await user.tab()
+    expect(screen.getByRole('button', { name: 'On the page' })).toHaveFocus()
+    expect(menu.open).toBe(false)
+  })
+
   it('says who is signed in, with which provider', async () => {
     mockApi({ 'GET /api/saved/ids': ids })
     const { user } = renderPage(<Header />, { me: meGithub })

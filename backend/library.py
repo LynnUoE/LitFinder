@@ -7,6 +7,9 @@ so another user's id is a 404, never a 403. The endpoints spend no API credit, s
 usage limit; the per-account caps below and the app's 2 MB body limit bound what one account
 can store.
 
+Every write, deletes included, first locks the user's row (lock_user), so one user's writes run
+one at a time, whichever tab or device they come from.
+
 The search endpoints add to the history from here: record_search (POST /api/search, in the
 request) and record_agent_run (the agent stream's worker thread). Both write only into the account
 the session was made for (auth.account_row) and are best-effort: a failure is logged and never
@@ -27,7 +30,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 import auth
-from database import Database, iso
+from database import Database, describe_error, iso
 from models import AgentRun, Collection, CollectionPaper, SavedPaper, SearchHistory, User, utcnow
 
 MAX_SAVED_PAPERS = 2000  # Per account
@@ -196,14 +199,8 @@ def history_json(row: SearchHistory, agent_run_id: Optional[int]) -> Dict[str, A
 # -- recording searches (called by api_server) -------------------------------------------
 
 def log_failure(db: Optional[Database], what: str, e: Exception) -> None:
-    """Log a database failure in one line: the driver's first line of text (not the SQL or its
-    parameters, which hold the user's data), with the database password masked."""
-    try:
-        detail = str(getattr(e, "orig", None) or e).strip().splitlines()
-        message = f"{what}: {type(e).__name__}" + (f": {detail[0][:300]}" if detail else "")
-        logger.error(db.redact(message) if db is not None else message)
-    except Exception:
-        logger.error(f"{what}: {type(e).__name__}")
+    """Log a database failure in one line (database.describe_error)"""
+    logger.error(describe_error(db, what, e))
 
 
 def record_search(mode: str, query: Any, options: Any, result_count: int) -> None:
@@ -224,7 +221,9 @@ def record_search(mode: str, query: Any, options: Any, result_count: int) -> Non
         db = auth.accounts().db
         text, filters, now = history_query(query), filters_from(options), utcnow()
         with db.session() as session:
-            if auth.account_row(session, account, lock=True) is None:
+            # Locked like the library's writes, so identical searches finishing together can't each
+            # find the same older entry newest and both add one
+            if not lock_user(session, user_id) or auth.account_row(session, account) is None:
                 return
             newest = session.scalar(select(SearchHistory).where(SearchHistory.user_id == user_id)
                                     .order_by(SearchHistory.id.desc()).limit(1))
@@ -311,9 +310,11 @@ def database_session():
 def lock_user(session, user_id: int) -> bool:
     """
     Take the user's row for the rest of the transaction (PostgreSQL; SQLite has one writer anyway),
-    so their writes run one at a time: the caps hold exactly and two saves of the same paper can't
-    both insert. FOR NO KEY UPDATE doesn't block inserts that refer to the user, such as history.
-    False if the user no longer exists.
+    so their writes run one at a time: the caps hold exactly, two saves of the same paper can't both
+    insert, and a delete can't remove a row while another write is using it (which would turn that
+    write into an error). Every write here calls it first, deletes included. FOR NO KEY UPDATE
+    doesn't block inserts that only refer to the user (the agent's saved runs). False if the user no
+    longer exists.
     """
     row = session.execute(select(User.id).where(User.id == user_id).with_for_update(key_share=True)).first()
     return row is not None
@@ -326,11 +327,16 @@ def owned(session, model, row_id: int, user_id: int):
     return session.scalar(select(model).where(model.id == row_id, model.user_id == user_id))
 
 
-def delete_owned(model, row_id: int, user_id: int) -> int:
-    """Delete the user's row of `model` with this id; the number of rows deleted (0 or 1)"""
+def delete_owned(model, row_id: int, user_id: int) -> Optional[int]:
+    """
+    Delete the user's row of `model` with this id; the number of rows deleted (0 or 1), or None
+    if the user no longer exists
+    """
     if row_id > MAX_ID:
         return 0
     with database_session() as session:
+        if not lock_user(session, user_id):
+            return None
         return session.execute(delete(model).where(model.id == row_id, model.user_id == user_id)).rowcount
 
 
@@ -439,7 +445,10 @@ def save_paper():
 @auth.login_required
 def unsave_paper(saved_id: int):
     """Unsave a paper, which also takes it out of every collection"""
-    if not delete_owned(SavedPaper, saved_id, current_user_id()):
+    deleted = delete_owned(SavedPaper, saved_id, current_user_id())
+    if deleted is None:
+        return signed_out()
+    if not deleted:
         return not_found("Saved paper")
     return jsonify({"status": "success"})
 
@@ -448,8 +457,11 @@ def unsave_paper(saved_id: int):
 @auth.login_required
 def clear_saved():
     """Unsave every paper"""
+    user_id = current_user_id()
     with database_session() as session:
-        deleted = session.execute(delete(SavedPaper).where(SavedPaper.user_id == current_user_id())).rowcount
+        if not lock_user(session, user_id):
+            return signed_out()
+        deleted = session.execute(delete(SavedPaper).where(SavedPaper.user_id == user_id)).rowcount
     return jsonify({"status": "success", "deleted": deleted})
 
 
@@ -605,7 +617,10 @@ def rename_collection(collection_id: int):
 @auth.login_required
 def delete_collection(collection_id: int):
     """Delete a collection; its papers stay saved"""
-    if not delete_owned(Collection, collection_id, current_user_id()):
+    deleted = delete_owned(Collection, collection_id, current_user_id())
+    if deleted is None:
+        return signed_out()
+    if not deleted:
         return not_found("Collection")
     return jsonify({"status": "success"})
 
@@ -642,6 +657,8 @@ def remove_from_collection(collection_id: int, saved_id: int):
     """Take a paper out of a collection; it stays saved (doing it again changes nothing)"""
     user_id = current_user_id()
     with database_session() as session:
+        if not lock_user(session, user_id):
+            return signed_out()
         problem = collection_and_paper(session, collection_id, saved_id, user_id)
         if problem is not None:
             return problem
@@ -689,7 +706,10 @@ def list_history():
 @auth.login_required
 def delete_history_entry(entry_id: int):
     """Delete a history entry, and its agent answer if it has one"""
-    if not delete_owned(SearchHistory, entry_id, current_user_id()):
+    deleted = delete_owned(SearchHistory, entry_id, current_user_id())
+    if deleted is None:
+        return signed_out()
+    if not deleted:
         return not_found("History entry")
     return jsonify({"status": "success"})
 
@@ -698,8 +718,11 @@ def delete_history_entry(entry_id: int):
 @auth.login_required
 def clear_history():
     """Delete the whole history, agent answers included"""
+    user_id = current_user_id()
     with database_session() as session:
-        deleted = session.execute(delete(SearchHistory).where(SearchHistory.user_id == current_user_id())).rowcount
+        if not lock_user(session, user_id):
+            return signed_out()
+        deleted = session.execute(delete(SearchHistory).where(SearchHistory.user_id == user_id)).rowcount
     return jsonify({"status": "success", "deleted": deleted})
 
 

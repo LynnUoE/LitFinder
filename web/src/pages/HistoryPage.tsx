@@ -2,7 +2,7 @@
  * /history: the signed-in user's searches, newest first. Each opens its results again; an agent
  * search opens its saved answer, without running the agent again.
  */
-import { useEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { ApiError, api } from '../api/client'
 import type { HistoryEntry } from '../api/types'
@@ -46,7 +46,8 @@ function History() {
   // index (after a delete), the link of the row at this index (after Load more), or the heading
   const focusNext = useRef<{ kind: 'delete' | 'link'; index: number } | 'heading' | null>(null)
 
-  useEffect(() => {
+  // A layout effect, so focus moves in the same commit that changes the list (see CollectionPage)
+  useLayoutEffect(() => {
     const next = focusNext.current
     if (next === null) return
     focusNext.current = null
@@ -201,6 +202,8 @@ function HistoryRow({ entry, onDelete }: { entry: HistoryEntry; onDelete: () => 
   const agent = entry.mode === 'agent'
   const chips = agent ? [] : filterChips(entry.filters)
   const when = new Date(entry.created_at)
+  // Named by its query, so each row's button has a name of its own
+  const query = entry.query.length > 60 ? `${entry.query.slice(0, 60)}…` : entry.query
   return (
     <li className="history-row">
       <Icon name={agent ? 'fas fa-wand-magic-sparkles' : 'fas fa-bolt'} />
@@ -222,7 +225,13 @@ function HistoryRow({ entry, onDelete }: { entry: HistoryEntry; onDelete: () => 
           </time>
         </div>
       </div>
-      <button type="button" className="btn btn-ghost btn-icon" aria-label="Delete from history" title="Delete from history" onClick={onDelete}>
+      <button
+        type="button"
+        className="btn btn-ghost btn-icon"
+        aria-label={`Delete "${query}" from history`}
+        title="Delete from history"
+        onClick={onDelete}
+      >
         <Icon name="fas fa-xmark" />
       </button>
     </li>

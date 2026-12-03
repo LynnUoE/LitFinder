@@ -89,6 +89,8 @@ describe('SavedPage (papers in this browser)', () => {
     expect(JSON.parse(localStorage.getItem(STORAGE_KEYS.saved) ?? 'null')).toEqual([])
     expect(screen.getByRole('heading', { name: 'Nothing saved yet' })).toBeInTheDocument()
     expect(savedBadge()).toBeEmptyDOMElement()
+    // Clear all went with its toolbar: keyboard focus is on the empty list's link
+    expect(screen.getByRole('link', { name: 'Find papers' })).toHaveFocus()
   })
 
   it('shows the empty state, with no toolbar, when nothing is saved', () => {
@@ -189,6 +191,7 @@ describe('SavedPage (signed in)', () => {
     expect(await screen.findByRole('heading', { name: 'Nothing saved yet' })).toBeInTheDocument()
     expect(calls.some((c) => c.method === 'DELETE' && c.path === '/api/saved')).toBe(true)
     expect(savedBadge()).toBeEmptyDOMElement()
+    expect(screen.getByRole('link', { name: 'Find papers' })).toHaveFocus()
   })
 
   it('offers to add or remove the papers left in this browser, whatever the banner was told', async () => {

@@ -41,18 +41,22 @@ export class ApiError extends Error {
 }
 
 let csrfToken: string | null = null
+// The user the token was issued to
+let csrfUser: number | null = null
 
-/** The signed-in session's CSRF token, sent on every write */
-export function setCsrfToken(token: string | null): void {
+/** The signed-in session's CSRF token, sent on every write, and the id of the user it belongs to */
+export function setCsrfToken(token: string | null, userId: number | null = null): void {
   csrfToken = token
+  csrfUser = token === null ? null : userId
 }
 
 /**
  * After a write was refused for an out-of-date CSRF token (the session was replaced, say by signing
- * in again in another tab): ask who is signed in now. 'retry' when the same user is still signed in
- * (with a new token), 'signed-out' when nobody is, 'give-up' otherwise (another user, or no answer).
+ * in again in another tab): ask who is signed in now. 'retry' when `sentFor`, the user the write was
+ * sent for, is still signed in (with a new token), 'signed-out' when nobody is, 'give-up' otherwise
+ * (another user, or no answer).
  */
-export type CsrfRecovery = () => Promise<'retry' | 'signed-out' | 'give-up'>
+export type CsrfRecovery = (sentFor: number | null) => Promise<'retry' | 'signed-out' | 'give-up'>
 
 let csrfRecovery: CsrfRecovery | null = null
 
@@ -114,15 +118,17 @@ export async function unexpectedResponseError(response: Response, signal?: Abort
 export async function apiRequest<T>(path: string, init: ApiRequestInit = {}): Promise<T> {
   const method = (init.method ?? 'GET').toUpperCase()
   const write = method !== 'GET' && method !== 'HEAD'
+  // Who the write is for: a retry may only ever go to the same user
   const sentToken = csrfToken
+  const sentFor = csrfUser
   try {
     return await send<T>(path, method, init)
   } catch (error) {
     const stale = write && error instanceof ApiError && error.status === 403 && error.code === 'csrf'
     if (!stale || !csrfRecovery || init.signal?.aborted) throw error
-    const outcome = await csrfRecovery()
+    const outcome = await csrfRecovery(sentFor)
     if (outcome === 'signed-out') throw new ApiError('Sign in to continue.', 401, 'unauthenticated')
-    if (outcome !== 'retry' || csrfToken === sentToken) throw error
+    if (outcome !== 'retry' || csrfToken === sentToken || csrfUser !== sentFor) throw error
     return send<T>(path, method, init)
   }
 }

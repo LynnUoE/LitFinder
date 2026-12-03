@@ -240,6 +240,35 @@ describe('SavedProvider: signed in again in another tab (a new CSRF token)', () 
     expect(bookmark()).toHaveAttribute('aria-pressed', 'false')
   })
 
+  it("drops a change queued behind a refused one once another account is signed in", async () => {
+    // Remove, then save again at once: the save waits for the removal, which is refused because
+    // Grace has signed in in another tab. Its recovery shows Grace, and the save must not go to her
+    const stored = savedPaper(attention, 7)
+    const refused = deferred<Response>()
+    let idLoads = 0
+    const { calls } = mockApi({
+      'GET /api/saved/ids': () => json(++idLoads === 1 ? savedIdsOf(stored) : savedIdsOf()),
+      'GET /api/me': () => json(meGoogle),
+      'DELETE /api/saved/:id': () => refused.promise,
+      'POST /api/saved': () => json({ status: 'success', saved: savedPaper(attention, 8) }, 201),
+    })
+    const { user } = renderPage(
+      <>
+        <Header />
+        <PaperCard paper={attention} />
+      </>,
+      { me: meGithub },
+    )
+    await waitFor(() => expect(bookmark()).toHaveAttribute('aria-pressed', 'true'))
+    await user.click(bookmark())
+    await user.click(bookmark())
+    refused.resolve(json(STALE_TOKEN, 403))
+    expect(await screen.findByLabelText('Account: Grace Hopper')).toBeInTheDocument()
+    await waitFor(() => expect(idLoads).toBe(2))
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(0)
+    expect(bookmark()).toHaveAttribute('aria-pressed', 'false')
+  })
+
   it('shows the page signed out when nobody is signed in any more', async () => {
     const { calls } = mockApi({
       'GET /api/saved/ids': () => json(savedIdsOf()),

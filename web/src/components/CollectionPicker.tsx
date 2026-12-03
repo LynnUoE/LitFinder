@@ -51,18 +51,32 @@ export function CollectionPicker({ paper }: { paper: Paper }) {
   }
 
   useEffect(() => {
-    // An outside click or Escape closes the popover; Escape puts focus back on the button (listened
-    // for on the document, so it works wherever focus is)
+    // An outside click, Escape, or focus moving out of the picker closes the popover; Escape puts
+    // focus back on the button (listened for on the document, so it works wherever focus is)
     const element = details.current
     if (!element || !open) return
     const onPointerDown = (event: PointerEvent) => {
       if (element.contains(event.target as Node)) return
+      // Keyboard focus was in the picker (on a checkbox, say): keep it on the button, unless the click
+      // put it on something else (a click on the page itself focuses <main>). Without scrolling: the
+      // reader may have scrolled far from the button, and the click was about where they are now
+      const hadFocus = element.contains(document.activeElement)
       element.open = false
-      // Unless the click put focus on something else (a click on the page itself focuses <main>)
+      if (!hadFocus) return
       setTimeout(() => {
         const active = document.activeElement
-        if (!active || active === document.body || active.id === 'main' || element.contains(active)) summary.current?.focus()
+        if (!active || active === document.body || active.id === 'main' || element.contains(active)) {
+          summary.current?.focus({ preventScroll: true })
+        }
       }, 0)
+    }
+    const onFocusOut = (event: FocusEvent) => {
+      // Tabbing to something outside. Not focus that just drops (a control inside is replaced), nor
+      // focus that goes to an element around the picker: a click on a collection's name or other
+      // text in the popover focuses <main> (Safari does that for a click on a box or button too).
+      // A click outside is the pointerdown handler's
+      const next = event.relatedTarget
+      if (next instanceof Node && !element.contains(next) && !next.contains(element)) element.open = false
     }
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || !element.open) return
@@ -75,9 +89,11 @@ export function CollectionPicker({ paper }: { paper: Paper }) {
     }
     document.addEventListener('pointerdown', onPointerDown)
     document.addEventListener('keydown', onKeyDown)
+    element.addEventListener('focusout', onFocusOut)
     return () => {
       document.removeEventListener('pointerdown', onPointerDown)
       document.removeEventListener('keydown', onKeyDown)
+      element.removeEventListener('focusout', onFocusOut)
     }
   }, [open])
 

@@ -183,11 +183,13 @@ curl https://YOUR_ADDRESS/api/health_check
 ```
 
 - Open `https://YOUR_ADDRESS` in a browser and run a search.
-- If you set up sign-in, `/api/me` shows `"accounts_enabled": true` and your providers. Open `https://YOUR_ADDRESS/api/auth/github/login` (or `google`) in a browser to sign in once; it returns to the home page, and `/api/me` in the same browser then shows you as `user`:
+- If you set up sign-in, `/api/me` shows `"accounts_enabled": true` and your providers:
 
 ```bash
 curl https://YOUR_ADDRESS/api/me
 ```
+
+- Then open `https://YOUR_ADDRESS/api/auth/github/login` (or `google`) in a browser to sign in once. It returns to the home page, and opening `https://YOUR_ADDRESS/api/me` in that browser then shows you as `user` (curl sends no session cookie, so it always shows `"user": null`).
 
 - Optionally, check that the agent's steps stream through Caddy. This runs one real agent search, so it spends API credit and counts toward `LIMIT_AGENT`. `--compressed` asks for compression the way a browser does; the response headers (`-i`) should show a `text/event-stream` content type and no `content-encoding`, and the events should appear one by one over several seconds, not all at the end:
 
@@ -218,7 +220,7 @@ claude mcp add --transport http litfinder-cloud https://YOUR_ADDRESS/mcp --heade
 | Restart after a reboot | Automatic: Docker starts at boot and the containers use `restart: unless-stopped` |
 | Change the limits | Edit `LIMIT_*` in `backend/.env`, then `deploy/deploy.sh` |
 | Back up the database | Automatic: `deploy/deploy.sh` saves a `pg_dump` to `~/litfinder-backups` before every update and keeps the newest 7. They are on the instance's own disk, so also schedule EBS snapshots (EC2 → Lifecycle Manager) |
-| Restore a backup | `deploy/deploy.sh exec -T db pg_restore -U litfinder -d litfinder --clean --if-exists < ~/litfinder-backups/FILE.dump`. The accounts and everything saved in them return to how they were at the backup. Sessions of accounts that existed at the backup keep working. Sessions of accounts created after it are signed out; signing in again brings back the person's account as it was at the backup, or starts a new, empty one if the backup has none |
+| Restore a backup | Stop the app, so nothing writes to the database during the restore; restore in one transaction, so an error undoes all of it; then start the app again: `deploy/deploy.sh stop web`, then `deploy/deploy.sh exec -T db pg_restore -U litfinder -d litfinder --clean --if-exists --single-transaction < ~/litfinder-backups/FILE.dump`, then `deploy/deploy.sh start web`. `--clean` replaces only what the backup holds, so for a backup taken before an update that added tables, empty the database instead (after `stop web`), `deploy/deploy.sh exec -T db psql -U litfinder -d litfinder -c 'DROP SCHEMA public CASCADE; CREATE SCHEMA public'`, and restore without `--clean --if-exists`. The accounts and everything saved in them return to how they were at the backup. Sessions of accounts that existed at the backup keep working. Sessions of accounts created after it are signed out; signing in again brings back the person's account as it was at the backup, or starts a new, empty one if the backup has none |
 | Query the database | `deploy/deploy.sh exec db psql -U litfinder litfinder` (runs inside the container); its logs: `deploy/deploy.sh logs db` |
 | Roll back to an older commit | `git checkout COMMIT && deploy/deploy.sh`. If the newer version added a migration, the older one won't start on its schema: first undo it with the newer code, `deploy/deploy.sh exec web alembic -c backend/alembic.ini downgrade REVISION` (this deletes what the migration added), or restore the backup taken before the update |
 | Pause to save money | EC2 → Instances → Stop; Start it again later (the Elastic IP stays) |

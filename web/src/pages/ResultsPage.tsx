@@ -6,9 +6,10 @@
  * from the signed-in user's history) it shows that saved agent answer instead, and never runs the
  * agent unless asked to ("Run again").
  *
- * The response is cached in sessionStorage under the URL, so reloading the page or coming Back to it
- * shows the same answer without paying for the search again. How the reader left the list (sort,
- * filters, open panels, expanded abstracts) is kept per history entry, so Back brings that back too.
+ * The response is cached in sessionStorage under the URL (the newest 20), so reloading the page or
+ * coming Back to it shows the same answer without paying for the search again. How the reader left
+ * the list (sort, filters, open panels, expanded abstracts) is kept per history entry, so Back
+ * brings that back too.
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router'
@@ -50,13 +51,13 @@ import { hasFilters, pipelineOptions, resultsUrl, runFromParams, searchFromParam
 import {
   STORAGE_KEYS,
   addRecentSearch,
+  cacheResult,
   isPaper,
   isRecord,
   readJson,
   rememberSeen,
   removeItem,
   resultCacheKey,
-  writeJson,
 } from '../lib/storage'
 import { useApiEffect } from '../lib/useApiEffect'
 import { useDocumentTitle } from '../lib/useDocumentTitle'
@@ -179,27 +180,33 @@ export function ResultsPage() {
   // saved answer is shown)
   const [attempt, setAttempt] = useState(() => (searchView.kind === 'loading' ? 1 : 0))
 
-  // The saved answer: asked for once it is known that someone is signed in (free: no LLM call)
-  const [savedRun, setSavedRun] = useState<SavedRun>({ kind: 'loading' })
+  // The saved answer: asked for once it is known that someone is signed in (free: no LLM call), and
+  // again for another account signed in meanwhile; kept with the user it was loaded for
+  const [savedRun, setSavedRun] = useState<{ userId: number | null; run: SavedRun }>({
+    userId: null,
+    run: { kind: 'loading' },
+  })
   const [runAttempt, setRunAttempt] = useState(0)
-  const runId = typeof run === 'number' && me?.user ? run : null
+  const runUser = me?.user?.id ?? null
+  const runId = typeof run === 'number' && runUser !== null ? run : null
   useApiEffect(
     (signal) => {
       if (runId === null) return Promise.resolve()
+      const loaded = (state: SavedRun) => setSavedRun({ userId: runUser, run: state })
       return api.agentRun(runId, signal).then(
         ({ run: stored }) => {
-          if (isResultBody(stored.result)) setSavedRun({ kind: 'loaded', result: stored.result, createdAt: stored.created_at })
-          else setSavedRun({ kind: 'error', message: 'The server returned an unexpected response.' })
+          if (isResultBody(stored.result)) loaded({ kind: 'loaded', result: stored.result, createdAt: stored.created_at })
+          else loaded({ kind: 'error', message: 'The server returned an unexpected response.' })
         },
         (error: unknown) => {
           // Signed out (401) or sign-in turned off: the page shows that instead
           if (signal.aborted || handleAuthError(error)) return
-          if (error instanceof ApiError && error.status === 404) setSavedRun({ kind: 'missing' })
-          else setSavedRun({ kind: 'error', message: error instanceof Error ? error.message : String(error) })
+          if (error instanceof ApiError && error.status === 404) loaded({ kind: 'missing' })
+          else loaded({ kind: 'error', message: error instanceof Error ? error.message : String(error) })
         },
       )
     },
-    [runId, runAttempt, handleAuthError],
+    [runId, runUser, runAttempt, handleAuthError],
   )
 
   const view = useMemo<View>(() => {
@@ -207,11 +214,13 @@ export function ResultsPage() {
     if (me === null) return { kind: 'run', state: 'loading' }
     if (run === 'invalid' || !me.accounts_enabled) return { kind: 'run', state: 'missing' }
     if (!me.user) return { kind: 'run', state: 'signed-out' }
-    if (savedRun.kind === 'loaded') {
-      return { kind: 'results', result: savedRun.result, fresh: false, savedAt: savedRun.createdAt }
+    // Another user's answer (the one signed in before) never shows
+    const shown: SavedRun = savedRun.userId === me.user.id ? savedRun.run : { kind: 'loading' }
+    if (shown.kind === 'loaded') {
+      return { kind: 'results', result: shown.result, fresh: false, savedAt: shown.createdAt }
     }
-    if (savedRun.kind === 'error') return { kind: 'run-error', message: savedRun.message }
-    return { kind: 'run', state: savedRun.kind }
+    if (shown.kind === 'error') return { kind: 'run-error', message: shown.message }
+    return { kind: 'run', state: shown.kind }
   }, [run, searchView, me, savedRun])
   // What the agent has done in this attempt, as its events arrive; kept after a failure
   const [timeline, setTimeline] = useState<Timeline>(EMPTY_TIMELINE)
@@ -227,6 +236,7 @@ export function ResultsPage() {
   const [expanded, setExpanded] = useState<number[]>(restored?.expanded ?? [])
   const countRef = useRef<HTMLDivElement>(null)
   const agentHeadingRef = useRef<HTMLHeadingElement>(null)
+  const runAgainRef = useRef<HTMLButtonElement>(null)
 
   useDocumentTitle(search.query ? `${search.query.slice(0, 60)} · LitFinder` : 'Results · LitFinder')
 
@@ -249,7 +259,7 @@ export function ResultsPage() {
       return request
         .then(
           (result) => {
-            writeJson(cacheKey, result, 'session')
+            cacheResult(cacheKey, result)
             // A signed-in user's searches go into their account's history instead
             if (!signedIn.current) addRecentSearch(search.query, search.mode)
             setView({ kind: 'results', result, fresh: true })
@@ -309,10 +319,11 @@ export function ResultsPage() {
 
   useEffect(() => {
     // A new answer moves focus to the top of the results (not on a cache hit: Back keeps the reader's
-    // place), unless the reader is busy elsewhere meanwhile, such as typing a new request
+    // place), unless the reader is busy elsewhere meanwhile, such as typing a new request. Focus on
+    // <main> counts as nowhere: a click on the page's text, or "Skip to content", puts it there
     if (view.kind !== 'results' || !view.fresh) return
     const active = document.activeElement
-    if (active && active !== document.body && active !== document.documentElement) return
+    if (active && active !== document.body && active !== document.documentElement && active.id !== 'main') return
     const heading = countRef.current ?? agentHeadingRef.current
     if (!heading) return
     heading.focus({ preventScroll: true })
@@ -321,6 +332,16 @@ export function ResultsPage() {
     // of the results back into view, under the sticky header (its scroll-margin-top)
     const margin = parseFloat(getComputedStyle(heading).scrollMarginTop) || 0
     if (heading.getBoundingClientRect().top < margin) heading.scrollIntoView({ block: 'start' })
+  }, [view])
+
+  useEffect(() => {
+    // Cancel goes with the progress card: its keyboard focus moves to "Run again" in the message
+    // that takes the card's place (it sits above where Cancel was, so Tab wouldn't reach it)
+    if (view.kind !== 'cancelled') return
+    const active = document.activeElement
+    if (!active || active === document.body || active === document.documentElement || active.id === 'main') {
+      runAgainRef.current?.focus()
+    }
   }, [view])
 
   const toggleAbstract = (rank: number, open: boolean) =>
@@ -352,7 +373,7 @@ export function ResultsPage() {
     status = (
       <StateMessage icon="fas fa-circle-stop" title="Search cancelled" text="Edit your request above, or run it again.">
         <Actions>
-          <button type="button" className="btn btn-ghost" onClick={retry}>
+          <button ref={runAgainRef} type="button" className="btn btn-ghost" onClick={retry}>
             <Icon name="fas fa-rotate-right" /> Run again
           </button>
         </Actions>
@@ -410,6 +431,9 @@ export function ResultsPage() {
     )
   } else if (view.kind === 'results' && view.fresh && search.mode === 'agent' && showResults) {
     status = <span className="sr-only">Agent finished: {plural(papers.length, 'paper')}</span>
+  } else if (view.kind === 'results' && view.fresh && showResults) {
+    // Said even when focus stays where the reader is
+    status = <span className="sr-only">Found {plural(papers.length, 'paper')}</span>
   } else if (result && !showResults) {
     status = (
       <StateMessage

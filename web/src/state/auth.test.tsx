@@ -1,7 +1,7 @@
 import { screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { api, setCsrfToken } from '../api/client'
-import { meDisabled, meGithub, meSignedOut } from '../test/fixtures'
+import { collection, meDisabled, meGithub, meGoogle, meSignedOut } from '../test/fixtures'
 import { json, mockApi } from '../test/mockApi'
 import { renderPage } from '../test/renderPage'
 import { useAuth } from './auth'
@@ -33,6 +33,27 @@ function Probe() {
 }
 
 const state = () => screen.getByTestId('state')
+
+const STALE_TOKEN = {
+  status: 'error',
+  code: 'csrf',
+  message: "The request's security token is missing or out of date. Reload the page and try again.",
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((done) => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
+
+/** How a request ended: 'sent', or the status it was refused with */
+const outcome = (request: Promise<unknown>): Promise<string> =>
+  request.then(
+    () => 'sent',
+    (error: unknown) => `refused ${(error as { status?: number }).status}`,
+  )
 const meCalls = (calls: { path: string }[]) => calls.filter((c) => c.path === '/api/me')
 
 describe('AuthProvider', () => {
@@ -82,6 +103,53 @@ describe('AuthProvider', () => {
     await user.click(screen.getByRole('button', { name: 'Load saved' }))
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(meCalls(calls)).toHaveLength(1)
+  })
+
+  it('sends a refused write again for the same user, with the new token', async () => {
+    const { calls } = mockApi({
+      'GET /api/me': () => json({ ...meGithub, csrf_token: 'fresh-token' }),
+      'GET /api/saved/ids': () => json({ status: 'success', saved: [] }),
+      'DELETE /api/history': ({ headers }) =>
+        headers.get('X-CSRF-Token') === 'fresh-token'
+          ? json({ status: 'success', deleted: 0 })
+          : json(STALE_TOKEN, 403),
+    })
+    renderPage(<Probe />, { me: meGithub })
+    expect(await outcome(api.history.clear())).toBe('sent')
+    expect(calls.filter((c) => c.method === 'DELETE').map((c) => c.headers.get('X-CSRF-Token'))).toEqual([
+      'test-csrf-token',
+      'fresh-token',
+    ])
+  })
+
+  it("never sends a write again into another account, even after an earlier check switched the page to it", async () => {
+    // Ada's page; meanwhile Grace has signed in in another tab. Two of Ada's writes are refused, the
+    // second only after the check for the first has shown Grace
+    const held = deferred<Response>()
+    const { calls } = mockApi({
+      'GET /api/me': () => json(meGoogle),
+      'GET /api/saved/ids': () => json({ status: 'success', saved: [] }),
+      'DELETE /api/history': ({ headers }) =>
+        headers.get('X-CSRF-Token') === 'test-csrf-token-2'
+          ? json({ status: 'success', deleted: 3 })
+          : json(STALE_TOKEN, 403),
+      'POST /api/collections': ({ headers }) =>
+        headers.get('X-CSRF-Token') === 'test-csrf-token-2'
+          ? json({ status: 'success', collection: collection(9, 'Ada stuff') }, 201)
+          : held.promise,
+    })
+    renderPage(<Probe />, { me: meGithub })
+    const create = outcome(api.collections.create('Ada stuff'))
+    const clear = outcome(api.history.clear())
+    await waitFor(() => expect(state()).toHaveTextContent('Grace Hopper'))
+    expect(await clear).toBe('refused 403')
+
+    held.resolve(json(STALE_TOKEN, 403))
+    expect(await create).toBe('refused 403')
+    expect(calls.filter((c) => c.method !== 'GET').map((c) => `${c.method} ${c.path} ${c.headers.get('X-CSRF-Token')}`)).toEqual([
+      'POST /api/collections test-csrf-token',
+      'DELETE /api/history test-csrf-token',
+    ])
   })
 
   it('turns sign-in off when the server says it is off', async () => {

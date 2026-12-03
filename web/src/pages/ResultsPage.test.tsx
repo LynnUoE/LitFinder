@@ -6,9 +6,10 @@ import { CONNECTION_LOST } from '../api/stream'
 import type { AgentResult, Paper, SearchResult } from '../api/types'
 import { STORAGE_KEYS, resultCacheKey } from '../lib/storage'
 import { setCsrfToken } from '../api/client'
-import { agentResult, meDisabled, meGithub, meSignedOut, searchResult } from '../test/fixtures'
+import { agentResult, meDisabled, meGithub, meGoogle, meSignedOut, searchResult } from '../test/fixtures'
 import { frame, json, liveSse, mockApi, sse } from '../test/mockApi'
 import { renderPage } from '../test/renderPage'
+import { useAuth } from '../state/auth'
 import { ResultsRoute } from './ResultsPage'
 
 const QUERY = 'Speculative decoding to speed up large language model inference'
@@ -176,6 +177,33 @@ describe('ResultsPage: running the search', () => {
     expect(seen.W2963403868).toMatchObject({ title: 'Attention Is All You Need', rank: 3 })
   })
 
+  it('moves focus to the results, and says how many it found, when focus was on the page itself', async () => {
+    const response = deferred<Response>()
+    mockApi({ 'POST /api/search': () => response.promise })
+    renderPage(
+      <main id="main" tabIndex={-1}>
+        <ResultsRoute />
+      </main>,
+      { route: searchUrl },
+    )
+    // A click on the page's text, or "Skip to content", puts focus on <main>
+    act(() => document.getElementById('main')?.focus())
+    response.resolve(json(searchResult))
+    await waitFor(() => expect(count()).toHaveFocus())
+    expect(status()).toHaveTextContent('Found 3 papers')
+  })
+
+  it('leaves focus where the reader put it, and still says how many it found', async () => {
+    const response = deferred<Response>()
+    mockApi({ 'POST /api/search': () => response.promise })
+    renderPage(<ResultsRoute />, { route: searchUrl })
+    const box = screen.getByRole('textbox', { name: "Describe the research you're looking for" })
+    act(() => box.focus())
+    response.resolve(json(searchResult))
+    await waitFor(() => expect(status()).toHaveTextContent('Found 3 papers'))
+    expect(box).toHaveFocus()
+  })
+
   it('sends one request under StrictMode', async () => {
     const { calls } = mockApi({ 'POST /api/search': () => json(searchResult) })
     renderPage(<ResultsRoute />, { route: searchUrl })
@@ -243,6 +271,8 @@ describe('ResultsPage: running the search', () => {
     await user.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(await within(status()).findByRole('heading', { name: 'Search cancelled' })).toBeInTheDocument()
     expect(status()).toHaveTextContent('Edit your request above, or run it again.')
+    // Cancel went with the progress card: keyboard focus is on Run again, not the top of the page
+    expect(screen.getByRole('button', { name: 'Run again' })).toHaveFocus()
 
     await user.click(screen.getByRole('button', { name: 'Run again' }))
     await waitFor(() => expect(count()).toHaveTextContent('3 papers'))
@@ -996,6 +1026,37 @@ describe('ResultsPage: a saved agent answer (run)', () => {
     })
     renderPage(<ResultsRoute />, { route: runUrl, me: meGithub })
     expect(await screen.findByRole('heading', { name: 'Sign in to open this saved agent run' })).toBeInTheDocument()
+  })
+
+  it("asks again for another account signed in meanwhile, and never shows the last one's answer", async () => {
+    function CheckWhoIsSignedIn() {
+      const { refresh } = useAuth()
+      return (
+        <button type="button" onClick={() => void refresh()}>
+          Check
+        </button>
+      )
+    }
+    let asked = 0
+    const { calls } = mockApi({
+      'GET /api/saved/ids': ids,
+      'GET /api/me': () => json(meGoogle),
+      // Ada's answer; Grace has no run 12
+      'GET /api/agent-runs/:id': () =>
+        ++asked === 1 ? storedRun() : json({ status: 'error', message: 'Agent run not found', code: 'not_found' }, 404),
+    })
+    const { user } = renderPage(
+      <>
+        <CheckWhoIsSignedIn />
+        <ResultsRoute />
+      </>,
+      { route: runUrl, me: meGithub },
+    )
+    await waitFor(() => expect(count()).toHaveTextContent('2 papers'))
+    await user.click(screen.getByRole('button', { name: 'Check' }))
+    expect(await screen.findByRole('heading', { name: 'This saved run is no longer available' })).toBeInTheDocument()
+    expect(count()).not.toBeInTheDocument()
+    expect(calls.filter((c) => c.path === '/api/agent-runs/12')).toHaveLength(2)
   })
 
   it("keeps a signed-in user's searches out of this browser's recent searches", async () => {
