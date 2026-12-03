@@ -3,11 +3,25 @@
  * The agent search streams its steps and has its own reader, in stream.ts.
  */
 import type {
+  AgentRunResult,
   AnalysisResult,
+  CollectionDetailResult,
+  CollectionResult,
+  CollectionsResult,
+  DeletedResult,
   HealthResult,
+  HistoryResult,
+  ImportResult,
+  Me,
+  Paper,
+  Provider,
   PublicationResult,
+  SavedIdsResult,
+  SavedListResult,
+  SavedResult,
   SearchOptions,
   SearchResult,
+  SuccessResult,
 } from './types'
 
 /** A failed API call, carrying the server's message and, when it sent them, its error code and retry delay */
@@ -31,6 +45,20 @@ let csrfToken: string | null = null
 /** The signed-in session's CSRF token, sent on every write */
 export function setCsrfToken(token: string | null): void {
   csrfToken = token
+}
+
+/**
+ * After a write was refused for an out-of-date CSRF token (the session was replaced, say by signing
+ * in again in another tab): ask who is signed in now. 'retry' when the same user is still signed in
+ * (with a new token), 'signed-out' when nobody is, 'give-up' otherwise (another user, or no answer).
+ */
+export type CsrfRecovery = () => Promise<'retry' | 'signed-out' | 'give-up'>
+
+let csrfRecovery: CsrfRecovery | null = null
+
+/** Set by the sign-in state, which can ask /api/me again */
+export function setCsrfRecovery(recover: CsrfRecovery | null): void {
+  csrfRecovery = recover
 }
 
 export interface ApiRequestInit {
@@ -79,9 +107,27 @@ export async function unexpectedResponseError(response: Response, signal?: Abort
 /**
  * fetch `/api${path}` and return the JSON body. Throws ApiError on an HTTP error or a
  * `{"status": "error"}` body; an aborted or unreachable request rejects with fetch's own error.
+ *
+ * A write refused for an out-of-date CSRF token is sent once more after the token is renewed (see
+ * CsrfRecovery), never more: a second refusal is thrown.
  */
 export async function apiRequest<T>(path: string, init: ApiRequestInit = {}): Promise<T> {
   const method = (init.method ?? 'GET').toUpperCase()
+  const write = method !== 'GET' && method !== 'HEAD'
+  const sentToken = csrfToken
+  try {
+    return await send<T>(path, method, init)
+  } catch (error) {
+    const stale = write && error instanceof ApiError && error.status === 403 && error.code === 'csrf'
+    if (!stale || !csrfRecovery || init.signal?.aborted) throw error
+    const outcome = await csrfRecovery()
+    if (outcome === 'signed-out') throw new ApiError('Sign in to continue.', 401, 'unauthenticated')
+    if (outcome !== 'retry' || csrfToken === sentToken) throw error
+    return send<T>(path, method, init)
+  }
+}
+
+async function send<T>(path: string, method: string, init: ApiRequestInit): Promise<T> {
   const headers: Record<string, string> = { Accept: 'application/json' }
   const hasBody = init.body !== undefined
   if (hasBody) headers['Content-Type'] = 'application/json'
@@ -119,4 +165,87 @@ function health(signal?: AbortSignal): Promise<HealthResult> {
   return apiRequest<HealthResult>('/health_check', { signal })
 }
 
-export const api = { search, publication, analyze, health }
+// ---------------------------------------------------------------- accounts
+
+/** Whether sign-in is available, who is signed in, and their CSRF token */
+function me(signal?: AbortSignal): Promise<Me> {
+  return apiRequest<Me>('/me', { signal })
+}
+
+/** Sign out in this browser */
+function logout(): Promise<SuccessResult> {
+  return apiRequest<SuccessResult>('/auth/logout', { method: 'POST' })
+}
+
+/** Where a sign-in link goes: the provider's page, then back to `next`, a path on this site */
+export function signInUrl(provider: Provider, next: string): string {
+  return `/api/auth/${provider}/login?next=${encodeURIComponent(next)}`
+}
+
+/** Delete the signed-in account and everything saved in it */
+function deleteAccount(): Promise<SuccessResult> {
+  return apiRequest<SuccessResult>('/me', { method: 'DELETE' })
+}
+
+// ---------------------------------------------------------------- the signed-in user's library
+
+const saved = {
+  /** Every saved paper with its snapshot, newest first */
+  list: (signal?: AbortSignal) => apiRequest<SavedListResult>('/saved', { signal }),
+  /** Just which papers are saved: {saved_id, paper_id}, newest first */
+  ids: (signal?: AbortSignal) => apiRequest<SavedIdsResult>('/saved/ids', { signal }),
+  /** One saved paper by its saved_id */
+  get: (savedId: number, signal?: AbortSignal) => apiRequest<SavedResult>(`/saved/${savedId}`, { signal }),
+  /** Save a paper (saving it again refreshes its snapshot) */
+  save: (paper: Paper) => apiRequest<SavedResult>('/saved', { method: 'POST', body: { paper } }),
+  remove: (savedId: number) => apiRequest<SuccessResult>(`/saved/${savedId}`, { method: 'DELETE' }),
+  clear: () => apiRequest<DeletedResult>('/saved', { method: 'DELETE' }),
+  /** Save up to 100 papers at once, keeping each one's saved_at */
+  importPapers: (papers: Paper[]) => apiRequest<ImportResult>('/saved/import', { method: 'POST', body: { papers } }),
+}
+
+const collections = {
+  list: (signal?: AbortSignal) => apiRequest<CollectionsResult>('/collections', { signal }),
+  create: (name: string) => apiRequest<CollectionResult>('/collections', { method: 'POST', body: { name } }),
+  /** A collection and its papers, the most recently added first */
+  get: (id: number, signal?: AbortSignal) => apiRequest<CollectionDetailResult>(`/collections/${id}`, { signal }),
+  rename: (id: number, name: string) =>
+    apiRequest<CollectionResult>(`/collections/${id}`, { method: 'PATCH', body: { name } }),
+  remove: (id: number) => apiRequest<SuccessResult>(`/collections/${id}`, { method: 'DELETE' }),
+  addPaper: (id: number, savedId: number) =>
+    apiRequest<SuccessResult>(`/collections/${id}/papers/${savedId}`, { method: 'PUT' }),
+  removePaper: (id: number, savedId: number) =>
+    apiRequest<SuccessResult>(`/collections/${id}/papers/${savedId}`, { method: 'DELETE' }),
+}
+
+const history = {
+  /** Searches, newest first; pass next_before as `before` for the next page */
+  list: (options: { limit?: number; before?: number | null } = {}, signal?: AbortSignal) => {
+    const params = new URLSearchParams()
+    if (options.limit) params.set('limit', String(options.limit))
+    if (options.before) params.set('before', String(options.before))
+    const query = params.toString()
+    return apiRequest<HistoryResult>(query ? `/history?${query}` : '/history', { signal })
+  },
+  remove: (id: number) => apiRequest<SuccessResult>(`/history/${id}`, { method: 'DELETE' }),
+  clear: () => apiRequest<DeletedResult>('/history', { method: 'DELETE' }),
+}
+
+/** A saved agent answer, from the history */
+function agentRun(runId: number, signal?: AbortSignal): Promise<AgentRunResult> {
+  return apiRequest<AgentRunResult>(`/agent-runs/${runId}`, { signal })
+}
+
+export const api = {
+  search,
+  publication,
+  analyze,
+  health,
+  me,
+  logout,
+  deleteAccount,
+  saved,
+  collections,
+  history,
+  agentRun,
+}

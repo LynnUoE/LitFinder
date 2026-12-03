@@ -1,12 +1,15 @@
 import { useRef, useState } from 'react'
-import { useNavigate } from 'react-router'
-import type { SearchMode } from '../api/types'
+import { Link, useNavigate } from 'react-router'
+import { api } from '../api/client'
+import type { HistoryEntry, SearchMode } from '../api/types'
 import { HealthBanner, useHealthProblem } from '../components/HealthBanner'
 import { Icon } from '../components/Icon'
 import { MODE_HELP, SearchForm, type SearchFormHandle } from '../components/SearchForm'
-import { resultsUrl } from '../lib/searchParams'
+import { filterChips, resultsUrl, searchFromHistory } from '../lib/searchParams'
 import { STORAGE_KEYS, isRecentSearch, readList, writeJson } from '../lib/storage'
+import { useApiEffect } from '../lib/useApiEffect'
 import { useDocumentTitle } from '../lib/useDocumentTitle'
+import { useAuth } from '../state/auth'
 
 const EXAMPLES: { query: string; mode: SearchMode }[] = [
   { query: 'Speculative decoding to speed up large language model inference', mode: 'search' },
@@ -19,18 +22,30 @@ const EXAMPLES: { query: string; mode: SearchMode }[] = [
   },
 ]
 
+/** Recent searches shown on the home page */
+const MAX_RECENT = 6
+
+/** The newest distinct searches (by mode, query and filters) of the history's first page */
+export function recentFromHistory(entries: HistoryEntry[]): HistoryEntry[] {
+  const seen = new Set<string>()
+  const recent: HistoryEntry[] = []
+  for (const entry of entries) {
+    // The server keeps a JSON object; sorting its keys makes equal filters compare equal
+    const key = JSON.stringify([entry.mode, entry.query, Object.entries(entry.filters).sort()])
+    if (seen.has(key)) continue
+    seen.add(key)
+    recent.push(entry)
+    if (recent.length === MAX_RECENT) break
+  }
+  return recent
+}
+
 export function HomePage() {
   useDocumentTitle('LitFinder · Find research papers')
-  const navigate = useNavigate()
   const box = useRef<SearchFormHandle>(null)
   const [mode, setMode] = useState<SearchMode>('search')
-  const [recent, setRecent] = useState(() => readList(STORAGE_KEYS.recent, isRecentSearch))
   const health = useHealthProblem()
-
-  const clearRecent = () => {
-    writeJson(STORAGE_KEYS.recent, [])
-    setRecent([])
-  }
+  const { me } = useAuth()
 
   return (
     <>
@@ -58,28 +73,8 @@ export function HomePage() {
             {MODE_HELP[mode]}
           </p>
 
-          {recent.length > 0 && (
-            <div className="suggestions" id="recent-block">
-              <h2>
-                Recent searches{' '}
-                <button type="button" className="link-btn" id="clear-recent" onClick={clearRecent}>
-                  Clear
-                </button>
-              </h2>
-              <div className="chip-row" id="recent-searches">
-                {recent.map((r) => (
-                  <button
-                    key={r.query}
-                    type="button"
-                    className="chip"
-                    onClick={() => navigate(resultsUrl({ query: r.query, mode: r.mode }))}
-                  >
-                    <Icon name="fas fa-clock-rotate-left" /> {r.query}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
+          {/* Once it is known who is signed in: the account's history, else this browser's searches */}
+          {me && (me.user ? <AccountRecent key={me.user.id} /> : <BrowserRecent />)}
 
           <div className="suggestions">
             <h2>Try an example</h2>
@@ -140,4 +135,84 @@ export function HomePage() {
       </section>
     </>
   )
+}
+
+/** The searches made in this browser (no account) */
+function BrowserRecent() {
+  const navigate = useNavigate()
+  const [recent, setRecent] = useState(() => readList(STORAGE_KEYS.recent, isRecentSearch))
+
+  const clearRecent = () => {
+    writeJson(STORAGE_KEYS.recent, [])
+    setRecent([])
+  }
+
+  if (recent.length === 0) return null
+  return (
+    <div className="suggestions" id="recent-block">
+      <h2>
+        Recent searches{' '}
+        <button type="button" className="link-btn" id="clear-recent" onClick={clearRecent}>
+          Clear
+        </button>
+      </h2>
+      <div className="chip-row" id="recent-searches">
+        {recent.map((r) => (
+          <button
+            key={r.query}
+            type="button"
+            className="chip"
+            onClick={() => navigate(resultsUrl({ query: r.query, mode: r.mode }))}
+          >
+            <Icon name="fas fa-clock-rotate-left" /> {r.query}
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+/** The signed-in user's newest searches, with their filters; an agent search opens its saved answer */
+function AccountRecent() {
+  const { handleAuthError } = useAuth()
+  const [recent, setRecent] = useState<HistoryEntry[]>([])
+
+  useApiEffect(
+    (signal) =>
+      api.history.list({ limit: 30 }, signal).then(
+        ({ entries }) => setRecent(recentFromHistory(entries)),
+        (error: unknown) => {
+          // No recent searches then; a 401 signs the page out
+          if (!signal.aborted) handleAuthError(error)
+        },
+      ),
+    [handleAuthError],
+  )
+
+  if (recent.length === 0) return null
+  return (
+    <div className="suggestions" id="recent-block">
+      <h2>
+        Recent searches{' '}
+        <Link className="link-btn" to="/history">
+          See all
+        </Link>
+      </h2>
+      <div className="chip-row" id="recent-searches">
+        {recent.map((entry) => (
+          <Link key={entry.id} className="chip" to={resultsUrl(searchFromHistory(entry))}>
+            <Icon name={entry.mode === 'agent' ? 'fas fa-wand-magic-sparkles' : 'fas fa-clock-rotate-left'} /> {entry.query}
+            {filterChipsText(entry)}
+          </Link>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+/** " · 2019–2024 · Review" after a pipeline search's query */
+function filterChipsText(entry: HistoryEntry): string {
+  if (entry.mode === 'agent') return ''
+  const chips = filterChips(entry.filters)
+  return chips.length ? ` · ${chips.join(' · ')}` : ''
 }

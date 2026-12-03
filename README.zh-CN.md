@@ -13,6 +13,7 @@ LitFinder 是一个基于大语言模型的学术文献检索系统。用自然�
 - **Agent 检索**：LLM 通过 **function calling** 自己规划检索过程。它从 4 个工具中选择调用，并行执行多个聚焦的检索，阅读摘要，最后返回排好序、经过 grounding 校验的答案，每篇论文都附有推荐理由。
 - **MCP server**：同一套工具通过 **Model Context Protocol** 对外提供，Claude Code、Claude Desktop 或任何 MCP 宿主程序都可以直接用来检索文献。它还把宿主程序的 Agent 连接到 **GitHub**，提供读取仓库 issue 和 pull request 的只读工具。
 - **不绑定服务商**：通过 `LLM_BASE_URL` / `LLM_MODEL` 可以使用 OpenAI，或任何兼容 OpenAI 接口的服务（例如火山方舟）。
+- **账号**：可选用 GitHub 或 Google 登录，把收藏的论文、收藏夹、检索历史和以往的 Agent 结果保存在 PostgreSQL 中；检索从不需要账号。
 
 ## 架构
 
@@ -116,7 +117,16 @@ alembic -c backend/alembic.ini upgrade head && alembic -c backend/alembic.ini ch
 
 ### 账号
 
-登录是可选的：不登录也能正常使用检索、Agent 检索和论文页面。配置了数据库、`SECRET_KEY` 和至少一个 OAuth 应用后，服务器支持用 GitHub 或 Google 登录，`GET /api/me` 告诉前端能否登录、当前登录的是谁，以及该用户的 CSRF token。登录用户收藏的论文、收藏夹、检索历史和 Agent 结果保存在数据库中，通过收藏与历史接口读写（[API](#api)）。没有这些配置时，`/api/me` 返回 `"accounts_enabled": false`，服务器不保存任何账号数据。Web 应用目前还没有登录入口，所以它暂时仍把收藏的论文和最近的检索保存在浏览器中。
+登录是可选的：不登录也能正常使用检索、Agent 检索和论文页面。配置了数据库、`SECRET_KEY` 和至少一个 OAuth 应用后，服务器支持用 GitHub 或 Google 登录，`GET /api/me` 告诉前端能否登录、当前登录的是谁，以及该用户的 CSRF token。登录用户收藏的论文、收藏夹、检索历史和 Agent 结果保存在数据库中，通过收藏与历史接口读写（[API](#api)）。没有这些配置时，`/api/me` 返回 `"accounts_enabled": false`，服务器不保存任何账号数据。
+
+**在 Web 应用中。** 服务器没有开启登录时，应用就是一个无状态的检索工具：收藏的论文和最近的检索保存在浏览器中。开启登录后，页头会出现 **Sign in** 按钮，登录之后：
+
+- 论文上的书签会把论文收藏到账号里，换个浏览器也能看到。操作会立即显示，服务器拒绝时会撤销并给出提示。**Saved** 页面列出账号收藏的论文；在新标签页打开收藏的论文时，加载详细信息期间会显示保存的副本。
+- **Collections**（收藏夹）用来给收藏的论文分组（例如论文每一章一个）；在检索结果和 Saved 页面的论文上点 **Collections** 按钮即可加入，论文尚未收藏时会先收藏。收藏夹可以整体复制为引用格式或 BibTeX。
+- **History**（历史）列出你的检索。流水线检索会带着原来的过滤条件重新打开，Agent 检索会打开保存的结果而不再运行 Agent（**Run again** 会重新运行）。首页的最近检索也来自历史。
+- 登录前保存在浏览器中的论文，登录后会提示导入账号。只有账号里已经有的论文才会从浏览器中移除；账号收不下的论文（没有 id 的论文，或超过 2,000 篇上限的论文）会留在浏览器中，Saved 页面会提供添加或移除它们的选项。
+- 未登录的访客仍可以查看、导出和移除之前保存在浏览器中的论文。收藏新论文时会提示先登录，登录后立即收藏这篇论文。
+- 会话自登录起 14 天有效。会话结束后，页面会在原处显示为未登录状态，并提供重新登录的入口。在另一个标签页重新登录后，已打开的页面会在下一次保存改动时接上新的会话。
 
 **登录流程。** `/api/auth/<github|google>/login` 带着随机的 `state` 和 PKCE challenge（S256）把浏览器重定向到服务商，两者都与这个浏览器的会话 cookie 绑定；服务商再把浏览器送回 `/api/auth/<provider>/callback`。随后服务器用 client secret 和 PKCE verifier 兑换授权码，读取一次用户的公开资料，然后丢弃服务商的 token。GitHub 不申请任何 scope（只读公开资料），Google 只申请 `openid profile`；不申请邮箱。
 
@@ -140,7 +150,7 @@ alembic -c backend/alembic.ini upgrade head && alembic -c backend/alembic.ini ch
 2. 在 `backend/.env` 中设置 `SECRET_KEY`（`python -c "import secrets; print(secrets.token_hex(32))"`）和 `PUBLIC_URL`：使用 Vite 开发服务器时为 `http://localhost:5173`（它也会把回调请求代理给 Flask），只用 Flask 或 `docker compose up` 时为 `http://localhost:5001`。务必用这个地址打开应用：cookie 属于这个主机，从 `127.0.0.1` 发起、在 `localhost` 结束的登录会以 `auth_error=expired` 失败。
 3. **GitHub：** 打开 [github.com/settings/developers](https://github.com/settings/developers) → OAuth Apps → New OAuth App。一个 OAuth App 只能登记一个回调地址，所以要建两个：开发用的，主页填 `http://localhost:5173`，回调地址填 `http://localhost:5173/api/auth/github/callback`（如果你的 `PUBLIC_URL` 是 5001 就换成 `5001`）；生产用的，分别填 `https://YOUR_SITE` 和 `https://YOUR_SITE/api/auth/github/callback`。生成 client secret，把开发用应用的 id 和 secret 填入 `GITHUB_OAUTH_CLIENT_ID` 和 `GITHUB_OAUTH_CLIENT_SECRET`。
 4. **Google：** 在 Google Cloud 控制台配置 OAuth 同意屏幕（用户类型选“外部”，scope 选 `openid` 和 `profile`），再创建一个类型为“Web 应用”的 OAuth 客户端 ID。一个客户端可以登记多个重定向 URI，所以把 `http://localhost:5173/api/auth/google/callback` 和 `https://YOUR_SITE/api/auth/google/callback` 都加上（不用 Vite 登录的话再加 `http://localhost:5001/api/auth/google/callback`）。把它的 id 和 secret 填入 `GOOGLE_OAUTH_CLIENT_ID` 和 `GOOGLE_OAUTH_CLIENT_SECRET`。同意屏幕处于测试状态时，只有你添加的测试用户能登录。
-5. 重启服务器。`curl http://localhost:5001/api/me` 应显示 `"accounts_enabled": true` 和你配置的服务商；在浏览器中打开 `PUBLIC_URL/api/auth/github/login`（或 `google`）即可登录，登录后回到首页。
+5. 重启服务器。`curl http://localhost:5001/api/me` 应显示 `"accounts_enabled": true` 和你配置的服务商；在 `PUBLIC_URL` 打开应用，点页头的 **Sign in** 即可登录，登录后回到原来的页面（如果该页面的地址超过 512 个字符，则回到首页；只有长达几百个字符的检索才会如此）。
 
 服务器启动时会检查这些配置，配置互相矛盾时拒绝启动并给出明确的提示，例如配置了服务商却没有 `DATABASE_URL`、`SECRET_KEY` 不足 32 个字符、client id 和 secret 只填了一个，或 `PUBLIC_URL` 带了路径。没有配置 OAuth 应用时登录是关闭的，只会拒绝 id 和 secret 只填了一个的情况。生产服务器的配置见[部署指南](docs/deploy-ec2.zh-CN.md#登录可选)：在那里 compose 文件会把 `PUBLIC_URL` 设为 `https://SITE_ADDRESS`。
 
@@ -422,7 +432,7 @@ pytest                      # 后端
 npm --prefix web test       # 前端（先运行 npm --prefix web ci）
 ```
 
-604 个后端测试离线运行，大约 3 秒完成，用假的 LLM、OpenAlex、reranker、流水线检索器和 OAuth 客户端替代真实服务。测试不使用 `backend/.env` 里的 LLM 和 OpenAlex key，并把 LLM 指向本机一个没有服务监听的端口，因此不会花费 API 额度。247 个前端测试（Vitest 和 React Testing Library）在 jsdom 中运行，`fetch` 被替换成测试桩，大约 5 秒完成。覆盖范围：
+604 个后端测试离线运行，大约 3 秒完成，用假的 LLM、OpenAlex、reranker、流水线检索器和 OAuth 客户端替代真实服务。测试不使用 `backend/.env` 里的 LLM 和 OpenAlex key，并把 LLM 指向本机一个没有服务监听的端口，因此不会花费 API 额度。365 个前端测试（Vitest 和 React Testing Library）在 jsdom 中运行，`fetch` 被替换成测试桩，大约 7 秒完成。覆盖范围：
 
 - 检索：语义搜索、关键词检索式融合、重复论文合并、过滤条件、重排、引用先验、引文扩展、各策略的默认配置、OpenAlex 额度用尽和请求超时、不暴露 API key 的 OpenAlex 请求错误
 - 评测指标
@@ -432,7 +442,7 @@ npm --prefix web test       # 前端（先运行 npm --prefix web ci）
 - 收藏与历史接口：每个接口的登录、CSRF 和 `Origin` 检查，每个用户只能看到自己的论文、收藏夹、历史和 Agent 结果，重复收藏，收藏副本的字段规则，2,000 篇论文和 100 个收藏夹的上限，导入的计数和 `saved_at`，收藏夹名称，收藏夹成员，历史分页，检索的记录（只记录登录用户、只保留允许的过滤条件、重复的流水线检索更新原记录，以及记录失败时检索结果不变），以及删除账号时一并删除这些数据
 - API 路由：对不存在的 `/api` 路径发 GET 请求返回 JSON `404`，`405` 响应带 `Allow` 头，请求体超过 2 MB 返回 JSON `413`，JSON API 响应带 `Cache-Control: no-store`，每个花费 API 额度的接口都有用量限制
 - 前端页面的提供：前端路由以及其他解析到 `index.html` 的地址都返回带 Content-Security-Policy 的 HTML 外壳，带哈希的静态资源长期缓存，缺失的文件返回 `404`，`.html` 页面地址以 `301` 重定向并保留查询参数
-- Web 应用：格式化和引用导出、URL 参数、浏览器存储、API 客户端、读取 Agent 事件流（帧和字符被拆到不同数据块时）、搜索框（包括输入法输入）、滚动位置恢复、实时的 Agent 执行时间线，以及首页、结果页、论文页和收藏页
+- Web 应用：格式化和引用导出、URL 参数、浏览器存储、API 客户端、读取 Agent 事件流（帧和字符被拆到不同数据块时）、搜索框（包括输入法输入）、滚动位置恢复、实时的 Agent 执行时间线，以及首页、结果页、论文页和收藏页；账号相关：登录和退出、未登录访客看到的页面、收藏到账号（立即显示、被拒绝时撤销）、登录后立即收藏之前点过的论文、分批导入浏览器中的论文（只移除账号里已有的论文）、收藏夹和收藏夹选择器、检索历史、保存的 Agent 结果、会话结束，以及在另一个标签页重新登录的情况
 - 工具 schema 和参数校验
 - Agent 循环：`tool_call_id` 对应关系、并行调用、编造的 ID、强制最后一步作答、API 出错
 - Agent 事件流：事件顺序、并行工具调用发出的事件、最终结果不变、无论哪里出错都以 `result` 或 `error` 事件结束、心跳、客户端断开后停止（无论写入是否已失败）、同时运行的 Agent 检索数量上限、保存登录用户的 Agent 结果（保存失败时结果照常送达）
@@ -526,7 +536,6 @@ Web 应用由 gunicorn 运行（`backend/wsgi.py`）。应用启动失败时（�
 - **OpenAlex 每次检索都要计费。** 一次流水线检索发 2 个请求（`multi_query` 为 10 个），有 API key 时每天的免费额度约可支持 900 次检索。语义搜索还限制每秒 1 次请求。OpenAlex 的数据本身也有错误：LoRA 论文的标题登记错了，DDPM 的摘要是另一篇论文的。
 - **Agent 的推荐理由是自由文本。** 论文 ID 经过 grounding 校验，但推荐理由中仍可能有小错误。
 - **非 OpenAI 服务商。** 降级到 JSON mode 的逻辑有单元测试覆盖，但还没有在非 OpenAI 的服务商上实际运行过。
-- **账号功能目前只在服务器端。** 服务器已支持 GitHub 或 Google 登录，并能保存用户收藏的论文、收藏夹、检索历史和 Agent 结果（[账号](#账号)），但 Web 应用还没有登录入口，所以它仍把收藏的论文和最近的检索保存在浏览器中。
 
 ## 常见问题
 

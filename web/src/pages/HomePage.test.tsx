@@ -1,8 +1,10 @@
 import { screen, waitFor, within } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import type { HealthResult } from '../api/types'
 import { MODE_HELP } from '../components/SearchForm'
 import { STORAGE_KEYS } from '../lib/storage'
+import { setCsrfToken } from '../api/client'
+import { historyEntry, meGithub } from '../test/fixtures'
 import { json, mockApi } from '../test/mockApi'
 import { renderPage } from '../test/renderPage'
 import { HomePage } from './HomePage'
@@ -146,5 +148,45 @@ describe('HomePage', () => {
     mockApi({ 'GET /api/health_check': () => new Response('<h1>Bad Gateway</h1>', { status: 502 }) })
     renderPage(<HomePage />)
     expect(await screen.findByRole('alert')).toHaveTextContent("Can't reach the LitFinder server.")
+  })
+})
+
+describe('HomePage: signed in', () => {
+  afterEach(() => setCsrfToken(null))
+
+  it("shows the account's newest distinct searches, with their filters and saved answers", async () => {
+    localStorage.setItem(STORAGE_KEYS.recent, JSON.stringify([{ query: 'from this browser', mode: 'search' }]))
+    const { calls } = mockApi({
+      'GET /api/health_check': () => json(health('healthy')),
+      'GET /api/saved/ids': () => json({ status: 'success', saved: [] }),
+      'GET /api/history': () =>
+        json({
+          status: 'success',
+          next_before: null,
+          entries: [
+            historyEntry(9, 'who works on RAG?', { mode: 'agent', agent_run_id: 4 }),
+            historyEntry(8, 'graph neural networks', { filters: { from_year: 2019, open_access_only: true } }),
+            historyEntry(7, 'graph neural networks', { filters: { open_access_only: true, from_year: 2019 } }),
+            historyEntry(6, 'graph neural networks'),
+            ...Array.from({ length: 8 }, (_, i) => historyEntry(5 - i, `older ${i}`)),
+          ],
+        }),
+    })
+    renderPage(<HomePage />, { me: meGithub })
+    const block = await screen.findByRole('heading', { name: /Recent searches/ })
+    const chips = within(block.parentElement!).getAllByRole('link').filter((a) => a.classList.contains('chip'))
+    expect(chips.map((chip) => chip.textContent?.trim())).toEqual([
+      'who works on RAG?',
+      'graph neural networks · From 2019 · Open access',
+      'graph neural networks',
+      'older 0',
+      'older 1',
+      'older 2',
+    ])
+    expect(chips[0]).toHaveAttribute('href', '/results?q=who+works+on+RAG%3F&mode=agent&run=4')
+    expect(chips[1]).toHaveAttribute('href', '/results?q=graph+neural+networks&from=2019&oa=1')
+    expect(within(block).getByRole('link', { name: 'See all' })).toHaveAttribute('href', '/history')
+    expect(screen.queryByText('from this browser')).not.toBeInTheDocument()
+    expect(calls.find((c) => c.path === '/api/history')?.query.toString()).toBe('limit=30')
   })
 })

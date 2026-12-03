@@ -1,10 +1,12 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Paper } from '../api/types'
 import { formatCitation } from '../lib/format'
 import { STORAGE_KEYS } from '../lib/storage'
-import { agentResult, searchResult } from '../test/fixtures'
+import { setCsrfToken } from '../api/client'
+import { agentResult, collection, meGithub, meSignedOut, savedIdsOf, savedPaper, searchResult } from '../test/fixtures'
+import { json, mockApi } from '../test/mockApi'
 import { renderPage } from '../test/renderPage'
 import { PaperCard } from './PaperCard'
 
@@ -14,7 +16,16 @@ const reasoned = agentResult.results[0]
 
 const card = () => screen.getByRole('article')
 const toast = () => screen.getByRole('status')
+const saveToggle = () => screen.queryByRole('button', { name: /^(Save for later|Remove from saved)$/ })
 const storedSaved = (): Paper[] => JSON.parse(localStorage.getItem(STORAGE_KEYS.saved) ?? '[]')
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((done) => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
 
 describe('PaperCard', () => {
   it('shows the rank, title, byline and badges', () => {
@@ -200,5 +211,173 @@ describe('PaperCard', () => {
     } finally {
       document.execCommand = execCommand
     }
+  })
+})
+
+describe('PaperCard with accounts', () => {
+  const noId = { ...speculative, id: '' }
+
+  it('has no save toggle for a paper without an id when signed in or signed out, since an account cannot keep it', () => {
+    mockApi({ 'GET /api/saved/ids': () => json(savedIdsOf()) })
+    const signedIn = renderPage(<PaperCard paper={noId} />, { me: meGithub })
+    expect(saveToggle()).not.toBeInTheDocument()
+    // Nor a collection picker
+    expect(screen.queryByText('Collections')).not.toBeInTheDocument()
+    signedIn.unmount()
+
+    renderPage(<PaperCard paper={noId} />, { me: meSignedOut })
+    expect(saveToggle()).not.toBeInTheDocument()
+  })
+
+  it('keeps the toggle for a paper without an id in this browser, as before', () => {
+    renderPage(<PaperCard paper={noId} />)
+    expect(saveToggle()).toBeInTheDocument()
+  })
+
+  it('shows the account\'s bookmark state and the collection picker when signed in', async () => {
+    mockApi({ 'GET /api/saved/ids': () => json(savedIdsOf(savedPaper(attention, 3))) })
+    renderPage(<PaperCard paper={attention} />, { me: meGithub })
+    await waitFor(() => expect(saveToggle()).toHaveAttribute('aria-pressed', 'true'))
+    expect(screen.getByText('Collections', { selector: 'summary' })).toBeInTheDocument()
+  })
+})
+
+describe('CollectionPicker', () => {
+  afterEach(() => setCsrfToken(null))
+  const summary = () => screen.getByText('Collections', { selector: 'summary' })
+
+  it("ticks the paper's collections, and takes it out of one", async () => {
+    const { calls } = mockApi({
+      'GET /api/saved/ids': () => json(savedIdsOf(savedPaper(attention, 3, [2]))),
+      'GET /api/collections': () => json({ status: 'success', collections: [collection(1, 'Chapter 1'), collection(2, 'Chapter 2', 1)] }),
+      'GET /api/saved/:id': () => json({ status: 'success', saved: savedPaper(attention, 3, [2]) }),
+      'DELETE /api/collections/:id/papers/:savedId': () => json({ status: 'success' }),
+    })
+    const { user } = renderPage(<PaperCard paper={attention} />, { me: meGithub })
+    await waitFor(() => expect(saveToggle()).toHaveAttribute('aria-pressed', 'true'))
+    await user.click(summary())
+    expect(summary()).toHaveAttribute('aria-expanded', 'true')
+    const second = await screen.findByRole('checkbox', { name: 'Chapter 2' })
+    expect(second).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: 'Chapter 1' })).not.toBeChecked()
+
+    await user.click(second)
+    await waitFor(() => expect(second).not.toBeChecked())
+    expect(calls.at(-1)).toMatchObject({ method: 'DELETE', path: '/api/collections/2/papers/3' })
+    expect(toast()).toHaveTextContent('Removed from "Chapter 2"')
+  })
+
+  it('saves an unsaved paper first, then adds it to the collection', async () => {
+    const { calls } = mockApi({
+      'GET /api/saved/ids': () => json(savedIdsOf()),
+      'GET /api/collections': () => json({ status: 'success', collections: [collection(1, 'Chapter 1')] }),
+      'POST /api/saved': () => json({ status: 'success', saved: savedPaper(attention, 8) }, 201),
+      'PUT /api/collections/:id/papers/:savedId': () => json({ status: 'success' }),
+    })
+    const { user } = renderPage(<PaperCard paper={attention} />, { me: meGithub })
+    await waitFor(() => expect(calls).toHaveLength(1))
+    await user.click(summary())
+    await user.click(await screen.findByRole('checkbox', { name: 'Chapter 1' }))
+    await waitFor(() => expect(screen.getByRole('checkbox', { name: 'Chapter 1' })).toBeChecked())
+    expect(calls.map((c) => `${c.method} ${c.path}`).slice(-2)).toEqual(['POST /api/saved', 'PUT /api/collections/1/papers/8'])
+    expect(saveToggle()).toHaveAttribute('aria-pressed', 'true')
+    expect(toast()).toHaveTextContent('Saved and added to "Chapter 1"')
+  })
+
+  it('creates a collection and puts the paper in it', async () => {
+    const { calls } = mockApi({
+      'GET /api/saved/ids': () => json(savedIdsOf(savedPaper(attention, 3))),
+      'GET /api/collections': () => json({ status: 'success', collections: [] }),
+      'GET /api/saved/:id': () => json({ status: 'success', saved: savedPaper(attention, 3) }),
+      'POST /api/collections': () => json({ status: 'success', collection: collection(4, 'Reading list') }, 201),
+      'PUT /api/collections/:id/papers/:savedId': () => json({ status: 'success' }),
+    })
+    const { user } = renderPage(<PaperCard paper={attention} />, { me: meGithub })
+    await waitFor(() => expect(saveToggle()).toHaveAttribute('aria-pressed', 'true'))
+    await user.click(summary())
+    expect(await screen.findByText('No collections yet.')).toBeInTheDocument()
+    await user.type(screen.getByRole('textbox', { name: 'New collection' }), 'Reading list')
+    await user.click(screen.getByRole('button', { name: 'Add' }))
+    await waitFor(() => expect(screen.getByRole('checkbox', { name: 'Reading list' })).toBeChecked())
+    expect(calls.map((c) => `${c.method} ${c.path}`).slice(-2)).toEqual(['POST /api/collections', 'PUT /api/collections/4/papers/3'])
+  })
+
+  it('keeps keyboard focus on a ticked box while the change is on its way, and Escape still closes', async () => {
+    const answer = deferred<Response>()
+    mockApi({
+      'GET /api/saved/ids': () => json(savedIdsOf(savedPaper(attention, 3))),
+      'GET /api/collections': () => json({ status: 'success', collections: [collection(1, 'Chapter 1'), collection(2, 'Chapter 2')] }),
+      'GET /api/saved/:id': () => json({ status: 'success', saved: savedPaper(attention, 3) }),
+      'PUT /api/collections/:id/papers/:savedId': () => answer.promise,
+    })
+    const { user } = renderPage(<PaperCard paper={attention} />, { me: meGithub })
+    await waitFor(() => expect(saveToggle()).toHaveAttribute('aria-pressed', 'true'))
+    await user.click(summary())
+    const first = await screen.findByRole('checkbox', { name: 'Chapter 1' })
+    await user.click(first)
+    // Busy: the boxes ignore input instead of being disabled (which would drop focus to the page)
+    const second = screen.getByRole('checkbox', { name: 'Chapter 2' })
+    expect(second).toHaveAttribute('aria-disabled', 'true')
+    expect(second).not.toBeDisabled()
+    await user.click(second)
+    expect(second).not.toBeChecked()
+    answer.resolve(json({ status: 'success' }))
+    await waitFor(() => expect(first).toBeChecked())
+    expect(second).not.toBeChecked()
+    expect(second).toHaveFocus()
+
+    // Focus lost to the page (as a browser does when a focused control goes): Escape still closes
+    second.blur()
+    await user.keyboard('{Escape}')
+    expect(summary().closest('details')).not.toHaveAttribute('open')
+    expect(summary()).toHaveFocus()
+  })
+
+  it('creates a collection only once the list has loaded, and adds it to the whole list', async () => {
+    const list = deferred<Response>()
+    const { calls } = mockApi({
+      'GET /api/saved/ids': () => json(savedIdsOf(savedPaper(attention, 3))),
+      'GET /api/saved/:id': () => json({ status: 'success', saved: savedPaper(attention, 3) }),
+      'GET /api/collections': () => list.promise,
+      'POST /api/collections': () => json({ status: 'success', collection: collection(7, 'Chapter 3') }, 201),
+      'PUT /api/collections/:id/papers/:savedId': () => json({ status: 'success' }),
+    })
+    const { user } = renderPage(
+      <>
+        <PaperCard paper={attention} />
+        <PaperCard paper={speculative} />
+      </>,
+      { me: meGithub },
+    )
+    await waitFor(() => expect(calls).toHaveLength(1))
+    const [first, second] = screen.getAllByRole('article')
+    await user.click(within(first).getByText('Collections', { selector: 'summary' }))
+    await user.type(within(first).getByRole('textbox', { name: 'New collection' }), 'Chapter 3')
+    expect(within(first).getByRole('button', { name: 'Add' })).toHaveAttribute('aria-disabled', 'true')
+    await user.click(within(first).getByRole('button', { name: 'Add' }))
+    expect(calls.some((c) => c.method === 'POST')).toBe(false)
+
+    list.resolve(json({ status: 'success', collections: [collection(1, 'Chapter 1'), collection(2, 'Chapter 2')] }))
+    await within(first).findByRole('checkbox', { name: 'Chapter 1' })
+    await user.click(within(first).getByRole('button', { name: 'Add' }))
+    await waitFor(() => expect(within(first).getByRole('checkbox', { name: 'Chapter 3' })).toBeChecked())
+    // Another card's picker uses the same list, with the new collection in it
+    await user.click(within(second).getByText('Collections', { selector: 'summary' }))
+    const boxes = await within(second).findAllByRole('checkbox')
+    expect(boxes.map((box) => box.parentElement?.textContent)).toEqual(['Chapter 1', 'Chapter 2', 'Chapter 3'])
+    expect(calls.filter((c) => c.method === 'GET' && c.path === '/api/collections')).toHaveLength(1)
+  })
+
+  it('closes on Escape and puts focus back on its button', async () => {
+    mockApi({
+      'GET /api/saved/ids': () => json(savedIdsOf()),
+      'GET /api/collections': () => json({ status: 'success', collections: [] }),
+    })
+    const { user } = renderPage(<PaperCard paper={attention} />, { me: meGithub })
+    await user.click(summary())
+    await user.click(await screen.findByRole('textbox', { name: 'New collection' }))
+    await user.keyboard('{Escape}')
+    expect(summary().closest('details')).not.toHaveAttribute('open')
+    expect(summary()).toHaveFocus()
   })
 })

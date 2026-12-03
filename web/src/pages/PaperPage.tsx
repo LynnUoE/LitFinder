@@ -3,7 +3,9 @@
  * topics and its most-cited references.
  *
  * It renders at once from what the browser already knows about the paper (the link's router state,
- * the papers seen in results, or the saved papers), then loads the full record.
+ * the papers seen in results, or the papers saved in this browser), then loads the full record.
+ * When signed in, a saved paper's snapshot is asked for alongside the record, so a saved paper
+ * opened in a new tab shows at once too, and still shows if the record can't be loaded.
  */
 import { useState } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router'
@@ -25,6 +27,7 @@ import {
 import { isPaper, isRecord, readSeen } from '../lib/storage'
 import { useApiEffect } from '../lib/useApiEffect'
 import { useDocumentTitle } from '../lib/useDocumentTitle'
+import { useAuth } from '../state/auth'
 import { useSaved } from '../state/saved'
 import { useToast } from '../state/toast'
 
@@ -34,6 +37,12 @@ type View =
   | { kind: 'error'; title: string; text: string }
   /** `related` is null while the references load */
   | { kind: 'paper'; pub: Paper; related: PublicationReference[] | null; relatedError: boolean }
+
+/** The request for the full record */
+type Details =
+  | { kind: 'loading' }
+  | { kind: 'done'; pub: Paper; related: PublicationReference[]; relatedError: boolean }
+  | { kind: 'failed'; message: string }
 
 type Notes =
   | { kind: 'idle' }
@@ -77,13 +86,10 @@ export function PaperPage() {
   // snapshot has none, so the papers seen in results are asked too.
   const [agentReason] = useState(() => snapshot?.agent_reason || (id ? readSeen(id)?.agent_reason : undefined) || undefined)
 
-  const [view, setView] = useState<View>(() => {
-    if (!id) return { kind: 'error', title: 'No paper selected', text: 'Open a paper from your search results or saved list.' }
-    // Search results carry keyword matches, not OpenAlex topics; topics come with the full record
-    return snapshot
-      ? { kind: 'paper', pub: { ...snapshot, topic_matches: {}, agent_reason: agentReason }, related: null, relatedError: false }
-      : { kind: 'loading' }
-  })
+  // The account's snapshot of a saved paper, when signed in and nothing above has the paper
+  const [savedSnapshot, setSavedSnapshot] = useState<Paper | null>(null)
+  const [details, setDetails] = useState<Details>({ kind: 'loading' })
+  const { handleAuthError } = useAuth()
   const [allAuthors, setAllAuthors] = useState(false)
   // Notes live here, not in the rendered record, so notes asked for during the instant render
   // survive the arrival of the full record
@@ -98,23 +104,58 @@ export function PaperPage() {
         .then((data) => {
           if (!isRecord(data.publication)) throw new Error('The server returned an unexpected response.')
           // Keep the agent's explanation from the results page, if there was one
-          setView({
-            kind: 'paper',
+          setDetails({
+            kind: 'done',
             pub: { ...data.publication, agent_reason: agentReason },
             related: Array.isArray(data.references) ? data.references : [],
             relatedError: data.references === null,
           })
         })
         .catch((error: unknown) => {
-          if (signal.aborted) return
-          if (snapshot) {
-            setView({ kind: 'paper', pub: { ...snapshot, topic_matches: {}, agent_reason: agentReason }, related: [], relatedError: true })
-          }
-          else setView({ kind: 'error', title: "Couldn't load this paper", text: messageOf(error) })
+          if (!signal.aborted) setDetails({ kind: 'failed', message: messageOf(error) })
         })
     },
-    [id, snapshot, agentReason],
+    [id, agentReason],
   )
+
+  // Known once the account's saved papers have loaded (a new tab loads them after this page)
+  const savedId = id && !snapshot && saved.mode === 'server' ? saved.savedIdOf(id) : undefined
+  const detailsDone = details.kind === 'done'
+  useApiEffect(
+    (signal) => {
+      if (!savedId || detailsDone) return Promise.resolve()
+      return api.saved.get(savedId, signal).then(
+        (body) => {
+          const paper: unknown = body.saved?.paper
+          if (isPaper(paper) && paper.id === id) setSavedSnapshot(paper)
+        },
+        (error: unknown) => {
+          if (!signal.aborted) handleAuthError(error)
+        },
+      )
+    },
+    [savedId, detailsDone, id, handleAuthError],
+  )
+
+  const fallback = snapshot ?? savedSnapshot
+  let view: View
+  if (!id) {
+    view = { kind: 'error', title: 'No paper selected', text: 'Open a paper from your search results or saved list.' }
+  } else if (details.kind === 'done') {
+    view = { kind: 'paper', pub: details.pub, related: details.related, relatedError: details.relatedError }
+  } else if (fallback) {
+    // Search results carry keyword matches, not OpenAlex topics; topics come with the full record
+    view = {
+      kind: 'paper',
+      pub: { ...fallback, topic_matches: {}, agent_reason: agentReason },
+      related: details.kind === 'loading' ? null : [],
+      relatedError: details.kind === 'failed',
+    }
+  } else if (details.kind === 'loading') {
+    view = { kind: 'loading' }
+  } else {
+    view = { kind: 'error', title: "Couldn't load this paper", text: details.message }
+  }
 
   useApiEffect(
     (signal) => {

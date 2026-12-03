@@ -1,11 +1,15 @@
 import { Link, NavLink } from 'react-router'
+import { useAuth } from '../state/auth'
 import { useSaved } from '../state/saved'
+import { AccountArea } from './AccountMenu'
 import { Icon } from './Icon'
 
 export function Header() {
-  const { count } = useSaved()
+  const { count, ready } = useSaved()
+  const { me } = useAuth()
   return (
-    <header className="site-header">
+    // Signed in, the header holds four page links and the account menu: CSS makes room for them
+    <header className={me?.user ? 'site-header signed-in' : 'site-header'}>
       <div className="container">
         <Link className="brand" to="/">
           <span className="brand-mark">
@@ -13,19 +17,32 @@ export function Header() {
           </span>
           LitFinder
         </Link>
-        <nav className="site-nav" aria-label="Main">
-          {/* NavLink marks the current page with class="active" and aria-current="page" */}
-          <NavLink to="/" end>
-            <Icon name="fas fa-magnifying-glass" /> <span className="label">Search</span>
-          </NavLink>
-          <NavLink to="/saved">
-            <Icon name="far fa-bookmark" /> <span className="label">Saved</span>
-            {/* Empty when nothing is saved, and CSS hides an empty badge */}
-            <span className="nav-count" id="saved-count">
-              {count || ''}
-            </span>
-          </NavLink>
-        </nav>
+        <div className="header-right">
+          <nav className="site-nav" aria-label="Main">
+            {/* NavLink marks the current page with class="active" and aria-current="page" */}
+            <NavLink to="/" end>
+              <Icon name="fas fa-magnifying-glass" /> <span className="label">Search</span>
+            </NavLink>
+            <NavLink to="/saved">
+              <Icon name="far fa-bookmark" /> <span className="label">Saved</span>
+              {/* Empty when nothing is saved (or not known yet), and CSS hides an empty badge */}
+              <span className="nav-count" id="saved-count">
+                {(ready && count) || ''}
+              </span>
+            </NavLink>
+            {me?.user && (
+              <>
+                <NavLink to="/collections">
+                  <Icon name="far fa-folder" /> <span className="label">Collections</span>
+                </NavLink>
+                <NavLink to="/history">
+                  <Icon name="fas fa-clock-rotate-left" /> <span className="label">History</span>
+                </NavLink>
+              </>
+            )}
+          </nav>
+          <AccountArea />
+        </div>
       </div>
     </header>
   )

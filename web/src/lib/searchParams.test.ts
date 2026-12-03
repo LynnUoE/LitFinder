@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest'
-import { hasFilters, pipelineOptions, resultsUrl, searchFromParams, type Search } from './searchParams'
+import { historyEntry } from '../test/fixtures'
+import {
+  filterChips,
+  hasFilters,
+  pipelineOptions,
+  resultsUrl,
+  runFromParams,
+  searchFromHistory,
+  searchFromParams,
+  type Search,
+} from './searchParams'
 
 const params = (query: string) => new URLSearchParams(query)
 
@@ -87,5 +97,65 @@ describe('pipelineOptions', () => {
     expect(
       pipelineOptions({ ...full, fromYear: null, toYear: null, minCitations: null, type: '', openAccess: false }),
     ).toEqual({ max_results: 20 })
+  })
+})
+
+describe('saved agent answers (run)', () => {
+  it('adds run to an agent search only', () => {
+    expect(resultsUrl({ query: 'llm agents', mode: 'agent', run: 7 })).toBe('/results?q=llm+agents&mode=agent&run=7')
+    expect(resultsUrl({ query: 'llm agents', mode: 'search', run: 7 })).toBe('/results?q=llm+agents')
+    expect(resultsUrl({ query: 'llm agents', mode: 'agent', run: null })).toBe('/results?q=llm+agents&mode=agent')
+  })
+
+  it('reads run from an agent URL, and calls anything but an id invalid', () => {
+    expect(runFromParams(params('q=x&mode=agent&run=42'))).toBe(42)
+    expect(runFromParams(params('q=x&mode=agent'))).toBeNull()
+    expect(runFromParams(params('q=x&run=42'))).toBeNull()
+    for (const bad of ['0', '-1', 'abc', '1.5', '', '1e3', '99999999999999999999']) {
+      expect(runFromParams(params(`q=x&mode=agent&run=${encodeURIComponent(bad)}`))).toBe('invalid')
+    }
+  })
+})
+
+describe('searchFromHistory', () => {
+  it('keeps a pipeline search\'s filters', () => {
+    const entry = historyEntry(1, 'graph neural networks', {
+      filters: { from_year: 2019, to_year: 2024, min_citations: 50, publication_types: ['review'], open_access_only: true },
+    })
+    const search = searchFromHistory(entry)
+    expect(search).toEqual({
+      query: 'graph neural networks',
+      mode: 'search',
+      fromYear: 2019,
+      toYear: 2024,
+      minCitations: 50,
+      type: 'review',
+      openAccess: true,
+      run: null,
+    })
+    expect(resultsUrl(search)).toBe('/results?q=graph+neural+networks&from=2019&to=2024&minc=50&type=review&oa=1')
+  })
+
+  it("opens an agent search's saved answer, when it has one", () => {
+    const withRun = historyEntry(2, 'who works on RAG?', { mode: 'agent', agent_run_id: 9 })
+    expect(resultsUrl(searchFromHistory(withRun))).toBe('/results?q=who+works+on+RAG%3F&mode=agent&run=9')
+    const without = historyEntry(3, 'who works on RAG?', { mode: 'agent', agent_run_id: null })
+    expect(resultsUrl(searchFromHistory(without))).toBe('/results?q=who+works+on+RAG%3F&mode=agent')
+  })
+
+  it('ignores filters of the wrong type', () => {
+    const entry = historyEntry(4, 'x', { filters: { from_year: 'soon', publication_types: 'review' } as never })
+    expect(searchFromHistory(entry)).toMatchObject({ fromYear: null, type: '' })
+  })
+})
+
+describe('filterChips', () => {
+  it('describes the filters a history entry kept', () => {
+    expect(filterChips({})).toEqual([])
+    expect(
+      filterChips({ from_year: 2019, to_year: 2024, min_citations: 1500, publication_types: ['review', 'thesis'], open_access_only: true }),
+    ).toEqual(['2019–2024', '≥ 1,500 citations', 'Review', 'thesis', 'Open access'])
+    expect(filterChips({ from_year: 2019 })).toEqual(['From 2019'])
+    expect(filterChips({ to_year: 2024 })).toEqual(['Until 2024'])
   })
 })

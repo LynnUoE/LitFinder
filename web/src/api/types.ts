@@ -316,6 +316,7 @@ export interface SaveRequest {
   paper: Paper
 }
 
+/** Papers saved in the browser, each with its saved_at */
 export interface ImportRequest {
   papers: Paper[]
 }

@@ -2,7 +2,9 @@
  * /results?q=...&mode=agent|search&from&to&minc&type&oa: runs the search in the URL, shows progress
  * while it runs, then the papers with sorting and narrowing in the browser.
  *
- * In agent mode the steps stream in as the agent takes them (AgentTimeline).
+ * In agent mode the steps stream in as the agent takes them (AgentTimeline). With &run=<id> (a link
+ * from the signed-in user's history) it shows that saved agent answer instead, and never runs the
+ * agent unless asked to ("Run again").
  *
  * The response is cached in sessionStorage under the URL, so reloading the page or coming Back to it
  * shows the same answer without paying for the search again. How the reader left the list (sort,
@@ -10,7 +12,7 @@
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router'
-import { api, type ApiError } from '../api/client'
+import { ApiError, api } from '../api/client'
 import { streamAgentSearch } from '../api/stream'
 import type { AgentAuthor, AgentInfo, Paper, RecallPlan } from '../api/types'
 import { AgentCard } from '../components/AgentCard'
@@ -40,10 +42,11 @@ import {
   type SortOrder,
 } from '../components/RefinePanel'
 import { SearchForm } from '../components/SearchForm'
+import { SignInPrompt } from '../components/SignInPrompt'
 import { StateMessage } from '../components/StateMessage'
 import { plural } from '../lib/format'
 import { historyEntryKey, readEntryValue, saveEntryValue } from '../lib/historyEntries'
-import { hasFilters, pipelineOptions, resultsUrl, searchFromParams } from '../lib/searchParams'
+import { hasFilters, pipelineOptions, resultsUrl, runFromParams, searchFromParams } from '../lib/searchParams'
 import {
   STORAGE_KEYS,
   addRecentSearch,
@@ -51,11 +54,13 @@ import {
   isRecord,
   readJson,
   rememberSeen,
+  removeItem,
   resultCacheKey,
   writeJson,
 } from '../lib/storage'
 import { useApiEffect } from '../lib/useApiEffect'
 import { useDocumentTitle } from '../lib/useDocumentTitle'
+import { useAuth } from '../state/auth'
 
 /** A response body as the page reads it: a pipeline result, or an agent answer with `summary` and `agent` */
 interface ResultBody {
@@ -115,8 +120,25 @@ type View =
   | { kind: 'error'; message: string }
   /** A usage limit or a busy agent: retry after a countdown */
   | { kind: 'limited'; error: ApiError }
-  /** `fresh` when it just arrived from the server (not from the cache) */
-  | { kind: 'results'; result: ResultBody; fresh: boolean }
+  /** `fresh` when it just arrived from the server (not from the cache); `savedAt` for a saved agent answer */
+  | { kind: 'results'; result: ResultBody; fresh: boolean; savedAt?: string }
+  /** A saved agent answer (&run=) that is loading, gone, or needs sign-in */
+  | { kind: 'run'; state: 'loading' | 'missing' | 'signed-out' }
+  | { kind: 'run-error'; message: string }
+
+/** The saved agent answer, as loaded */
+type SavedRun =
+  | { kind: 'loading' }
+  | { kind: 'missing' }
+  | { kind: 'error'; message: string }
+  | { kind: 'loaded'; result: ResultBody; createdAt: string }
+
+const savedDate = (iso: string): string => {
+  const date = new Date(iso)
+  return Number.isNaN(date.getTime())
+    ? ''
+    : new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short' }).format(date)
+}
 
 /**
  * The page for one history entry, as a full page load used to be: a new search is a new page, and
@@ -136,16 +158,61 @@ export function ResultsPage() {
   const [search] = useState(() => searchFromParams(searchParams))
   const [cacheKey] = useState(() => resultCacheKey(location.search))
   const [entryKey] = useState(() => historyEntryKey(location.key))
+  // A saved agent answer to show instead of searching
+  const [run] = useState(() => (search.query ? runFromParams(searchParams) : null))
+  const { me, handleAuthError } = useAuth()
+  // Read when an answer arrives (who is signed in may become known after the search started)
+  const signedIn = useRef(false)
+  useEffect(() => {
+    signedIn.current = Boolean(me?.user)
+  }, [me])
 
   // Read the cache now, not in an effect: on Back the list is then in the first commit, where
   // ScrollManager restores the reader's offset
-  const [view, setView] = useState<View>(() => {
+  const [searchView, setView] = useState<View>(() => {
     if (!search.query) return { kind: 'idle' }
+    if (run !== null) return { kind: 'run', state: 'loading' }
     const cached = readJson<ResultBody | null>(cacheKey, null, isResultBody, 'session')
     return cached ? { kind: 'results', result: cached, fresh: false } : { kind: 'loading' }
   })
-  // Each attempt sends one request; 0 means none is needed (no query, or the cache answered)
-  const [attempt, setAttempt] = useState(() => (view.kind === 'loading' ? 1 : 0))
+  // Each attempt sends one request; 0 means none is needed (no query, the cache answered, or a
+  // saved answer is shown)
+  const [attempt, setAttempt] = useState(() => (searchView.kind === 'loading' ? 1 : 0))
+
+  // The saved answer: asked for once it is known that someone is signed in (free: no LLM call)
+  const [savedRun, setSavedRun] = useState<SavedRun>({ kind: 'loading' })
+  const [runAttempt, setRunAttempt] = useState(0)
+  const runId = typeof run === 'number' && me?.user ? run : null
+  useApiEffect(
+    (signal) => {
+      if (runId === null) return Promise.resolve()
+      return api.agentRun(runId, signal).then(
+        ({ run: stored }) => {
+          if (isResultBody(stored.result)) setSavedRun({ kind: 'loaded', result: stored.result, createdAt: stored.created_at })
+          else setSavedRun({ kind: 'error', message: 'The server returned an unexpected response.' })
+        },
+        (error: unknown) => {
+          // Signed out (401) or sign-in turned off: the page shows that instead
+          if (signal.aborted || handleAuthError(error)) return
+          if (error instanceof ApiError && error.status === 404) setSavedRun({ kind: 'missing' })
+          else setSavedRun({ kind: 'error', message: error instanceof Error ? error.message : String(error) })
+        },
+      )
+    },
+    [runId, runAttempt, handleAuthError],
+  )
+
+  const view = useMemo<View>(() => {
+    if (run === null || searchView.kind !== 'run') return searchView
+    if (me === null) return { kind: 'run', state: 'loading' }
+    if (run === 'invalid' || !me.accounts_enabled) return { kind: 'run', state: 'missing' }
+    if (!me.user) return { kind: 'run', state: 'signed-out' }
+    if (savedRun.kind === 'loaded') {
+      return { kind: 'results', result: savedRun.result, fresh: false, savedAt: savedRun.createdAt }
+    }
+    if (savedRun.kind === 'error') return { kind: 'run-error', message: savedRun.message }
+    return { kind: 'run', state: savedRun.kind }
+  }, [run, searchView, me, savedRun])
   // What the agent has done in this attempt, as its events arrive; kept after a failure
   const [timeline, setTimeline] = useState<Timeline>(EMPTY_TIMELINE)
   // Cancel aborts the request in flight; leaving the page aborts it too
@@ -183,7 +250,8 @@ export function ResultsPage() {
         .then(
           (result) => {
             writeJson(cacheKey, result, 'session')
-            addRecentSearch(search.query, search.mode)
+            // A signed-in user's searches go into their account's history instead
+            if (!signedIn.current) addRecentSearch(search.query, search.mode)
             setView({ kind: 'results', result, fresh: true })
           },
           (error: unknown) => {
@@ -207,6 +275,18 @@ export function ResultsPage() {
     setAttempt((n) => n + 1)
   }
   const goTo = (mode: 'search' | 'agent') => navigate(resultsUrl({ ...search, mode }))
+  // The same search without the saved answer: runs the agent again (an answer this tab cached for
+  // that URL would otherwise show instead)
+  const runAgain = () => {
+    const url = resultsUrl(search)
+    removeItem(resultCacheKey(url.slice(url.indexOf('?'))), 'session')
+    navigate(url)
+  }
+  const runAgainButton = (
+    <button type="button" className="btn btn-ghost" onClick={runAgain}>
+      <Icon name="fas fa-rotate-right" /> Run again
+    </button>
+  )
 
   const result = view.kind === 'results' ? view.result : null
   const papers = useMemo<RankedPaper[]>(
@@ -299,6 +379,35 @@ export function ResultsPage() {
         </Actions>
       </StateMessage>
     )
+  } else if (view.kind === 'run' && view.state === 'loading') {
+    status = <span className="sr-only">Opening your saved answer</span>
+  } else if (view.kind === 'run' && view.state === 'missing') {
+    status = (
+      <StateMessage
+        icon="far fa-folder-open"
+        title="This saved run is no longer available"
+        text="It may have been deleted from your history. Run the search again for a new answer."
+      >
+        <Actions>{runAgainButton}</Actions>
+      </StateMessage>
+    )
+  } else if (view.kind === 'run' && view.state === 'signed-out') {
+    status = (
+      <SignInPrompt providers={me?.providers ?? []} title="Sign in to open this saved agent run">
+        {runAgainButton}
+      </SignInPrompt>
+    )
+  } else if (view.kind === 'run-error') {
+    status = (
+      <StateMessage icon="fas fa-triangle-exclamation" title="Couldn't open this saved answer" text={view.message} kind="error">
+        <Actions>
+          <button type="button" className="btn btn-ghost" onClick={() => setRunAttempt((n) => n + 1)}>
+            <Icon name="fas fa-rotate-right" /> Try again
+          </button>
+          {runAgainButton}
+        </Actions>
+      </StateMessage>
+    )
   } else if (view.kind === 'results' && view.fresh && search.mode === 'agent' && showResults) {
     status = <span className="sr-only">Agent finished: {plural(papers.length, 'paper')}</span>
   } else if (result && !showResults) {
@@ -349,6 +458,13 @@ export function ResultsPage() {
             ) : (
               <LoadingCard key={attempt} onCancel={() => cancelRequest.current?.abort()} />
             ))}
+          {view.kind === 'run' && view.state === 'loading' && (
+            <div className="skeleton" aria-hidden="true">
+              <div className="bar" style={{ width: '70%', height: 18 }} />
+              <div className="bar" style={{ width: '45%' }} />
+              <div className="bar" style={{ width: '55%' }} />
+            </div>
+          )}
           {view.kind === 'limited' && (
             <RateLimitState
               error={view.error}
@@ -357,6 +473,16 @@ export function ResultsPage() {
             />
           )}
 
+          {view.kind === 'results' && view.savedAt !== undefined && (
+            <div className="run-note">
+              <span className="muted">
+                <Icon name="fas fa-clock-rotate-left" /> From your history · {savedDate(view.savedAt)}
+              </span>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={runAgain}>
+                <Icon name="fas fa-rotate-right" /> Run again
+              </button>
+            </div>
+          )}
           {result && showResults && (
             <div id="results">
               {papers.length > 0 && (

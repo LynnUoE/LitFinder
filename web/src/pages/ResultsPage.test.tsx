@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CONNECTION_LOST } from '../api/stream'
 import type { AgentResult, Paper, SearchResult } from '../api/types'
 import { STORAGE_KEYS, resultCacheKey } from '../lib/storage'
-import { agentResult, searchResult } from '../test/fixtures'
+import { setCsrfToken } from '../api/client'
+import { agentResult, meDisabled, meGithub, meSignedOut, searchResult } from '../test/fixtures'
 import { frame, json, liveSse, mockApi, sse } from '../test/mockApi'
 import { renderPage } from '../test/renderPage'
 import { ResultsRoute } from './ResultsPage'
@@ -903,5 +904,104 @@ describe('ResultsPage: coming Back from a paper', () => {
     expect(location().search).toBe(`?${new URLSearchParams({ q: 'graph neural networks' })}`)
     await waitFor(() => expect(count()).toHaveTextContent('4 papers'))
     expect(screen.getByRole('combobox', { name: 'Sort by' })).toHaveValue('relevance')
+  })
+})
+
+describe('ResultsPage: a saved agent answer (run)', () => {
+  afterEach(() => setCsrfToken(null))
+  const runUrl = `/results?${new URLSearchParams({ q: QUERY, mode: 'agent', run: '12' })}`
+  const ids = () => json({ status: 'success', saved: [] })
+  const storedRun = () =>
+    json({
+      status: 'success',
+      run: { id: 12, created_at: '2026-12-02T10:00:00+00:00', query: QUERY, result: { ...agentResult, run_id: 12 } },
+    })
+
+  it('shows the saved answer without running the agent, and Run again searches anew', async () => {
+    const { calls } = mockApi({
+      'GET /api/saved/ids': ids,
+      'GET /api/agent-runs/:id': storedRun,
+      [STREAM]: () => sse(runFrames()),
+    })
+    const { user, location } = renderPage(<ResultsRoute />, { route: runUrl, me: meGithub })
+    await waitFor(() => expect(count()).toHaveTextContent('2 papers'))
+    expect(document.querySelector('.agent-card')).toHaveTextContent(agentResult.summary)
+    expect(document.querySelector('.run-note')).toHaveTextContent(/^From your history · Dec 2, 2026/)
+    expect(calls.map((c) => `${c.method} ${c.path}`).sort()).toEqual(['GET /api/agent-runs/12', 'GET /api/saved/ids'])
+    // Not cached, and not a recent search: it came from the account
+    expect(sessionStorage.getItem(resultCacheKey(new URL(runUrl, 'http://x').search))).toBeNull()
+
+    await user.click(within(document.querySelector('.run-note') as HTMLElement).getByRole('button', { name: 'Run again' }))
+    expect(location()).toMatchObject({ pathname: '/results', search: `?${new URLSearchParams({ q: QUERY, mode: 'agent' })}` })
+  })
+
+  it('Run again runs the agent even when this tab cached an answer for the search', async () => {
+    // The answer this tab got when it ran the same search earlier
+    const agentKey = resultCacheKey(`?${new URLSearchParams({ q: QUERY, mode: 'agent' })}`)
+    sessionStorage.setItem(agentKey, JSON.stringify(agentResult))
+    const { calls } = mockApi({
+      'GET /api/saved/ids': ids,
+      'GET /api/agent-runs/:id': storedRun,
+      [STREAM]: () => sse(runFrames()),
+    })
+    const { user } = renderPage(<ResultsRoute />, { route: runUrl, me: meGithub })
+    await waitFor(() => expect(count()).toHaveTextContent('2 papers'))
+    await user.click(within(document.querySelector('.run-note') as HTMLElement).getByRole('button', { name: 'Run again' }))
+    await waitFor(() => expect(calls.filter((c) => c.path === '/api/agent-search/stream')).toHaveLength(1))
+    expect(calls.find((c) => c.path === '/api/agent-search/stream')?.method).toBe('POST')
+  })
+
+  it('says when the saved answer is gone (404), with Run again', async () => {
+    const { calls } = mockApi({
+      'GET /api/saved/ids': ids,
+      'GET /api/agent-runs/:id': () => json({ status: 'error', message: 'Agent run not found', code: 'not_found' }, 404),
+    })
+    const { user, location } = renderPage(<ResultsRoute />, { route: runUrl, me: meGithub })
+    expect(await screen.findByRole('heading', { name: 'This saved run is no longer available' })).toBeInTheDocument()
+    expect(calls.some((c) => c.path === '/api/agent-search/stream')).toBe(false)
+    await user.click(screen.getByRole('button', { name: 'Run again' }))
+    expect(location().search).toBe(`?${new URLSearchParams({ q: QUERY, mode: 'agent' })}`)
+  })
+
+  it('asks a signed-out visitor to sign in, with Run again as the other way', async () => {
+    const { calls } = mockApi({})
+    renderPage(<ResultsRoute />, { route: runUrl, me: meSignedOut })
+    expect(screen.getByRole('heading', { name: 'Sign in to open this saved agent run' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Continue with GitHub' })).toHaveAttribute(
+      'href',
+      `/api/auth/github/login?next=${encodeURIComponent(runUrl)}`,
+    )
+    expect(screen.getByRole('button', { name: 'Run again' })).toBeInTheDocument()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(calls).toHaveLength(0)
+  })
+
+  it('says the answer is not available when the server offers no sign-in, or the run id is not one', async () => {
+    const { calls } = mockApi({})
+    const first = renderPage(<ResultsRoute />, { route: runUrl, me: meDisabled })
+    expect(screen.getByRole('heading', { name: 'This saved run is no longer available' })).toBeInTheDocument()
+    first.unmount()
+    renderPage(<ResultsRoute />, { route: `/results?q=x&mode=agent&run=abc`, me: meGithub })
+    expect(screen.getByRole('heading', { name: 'This saved run is no longer available' })).toBeInTheDocument()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    // Never the agent: only the signed-in page's saved ids
+    expect(calls.map((c) => c.path)).toEqual(['/api/saved/ids'])
+  })
+
+  it('shows the sign-in prompt when the session has ended', async () => {
+    mockApi({
+      'GET /api/saved/ids': ids,
+      'GET /api/agent-runs/:id': () => json({ status: 'error', message: 'Sign in to continue.', code: 'unauthenticated' }, 401),
+      'GET /api/me': () => json(meSignedOut),
+    })
+    renderPage(<ResultsRoute />, { route: runUrl, me: meGithub })
+    expect(await screen.findByRole('heading', { name: 'Sign in to open this saved agent run' })).toBeInTheDocument()
+  })
+
+  it("keeps a signed-in user's searches out of this browser's recent searches", async () => {
+    mockApi({ 'GET /api/saved/ids': ids, 'POST /api/search': () => json(searchResult) })
+    renderPage(<ResultsRoute />, { route: searchUrl, me: meGithub })
+    await waitFor(() => expect(count()).toHaveTextContent('3 papers'))
+    expect(localStorage.getItem(STORAGE_KEYS.recent)).toBeNull()
   })
 })

@@ -1,14 +1,16 @@
 /**
- * A paper in a list (results and saved papers): title, authors, badges, abstract, the agent's
- * reason, and the save, open, details and copy actions.
+ * A paper in a list (results, saved papers, a collection): title, authors, badges, abstract, the
+ * agent's reason, and the save, open, details and copy actions, plus the collection picker when
+ * signed in.
  */
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import type { Paper } from '../api/types'
 import { copyText } from '../lib/clipboard'
 import { cleanTitle, formatAuthors, formatCitation, formatNumber, paperUrl, typeLabel, yearOf } from '../lib/format'
 import { useSaved } from '../state/saved'
 import { useToast } from '../state/toast'
+import { CollectionPicker } from './CollectionPicker'
 import { Icon } from './Icon'
 
 interface PaperCardProps {
@@ -20,9 +22,21 @@ interface PaperCardProps {
   /** Show the full abstract from the start (the results page brings expanded abstracts back on Back) */
   defaultAbstractExpanded?: boolean
   onAbstractToggle?: (expanded: boolean) => void
+  /** Offer the collection picker when signed in (default); a collection's own page doesn't */
+  collections?: boolean
+  /** More buttons after the card's own actions */
+  actions?: ReactNode
 }
 
-export function PaperCard({ paper, rank, linkState, defaultAbstractExpanded, onAbstractToggle }: PaperCardProps) {
+export function PaperCard({
+  paper,
+  rank,
+  linkState,
+  defaultAbstractExpanded,
+  onAbstractToggle,
+  collections = true,
+  actions,
+}: PaperCardProps) {
   const saved = useSaved()
   const toast = useToast()
   const isSaved = saved.isSaved(paper.id)
@@ -44,6 +58,8 @@ export function PaperCard({ paper, rank, linkState, defaultAbstractExpanded, onA
   }
 
   const saveLabel = isSaved ? 'Remove from saved' : 'Save for later'
+  // An account can't keep a paper without an id; only this browser can (local mode, as before)
+  const canSave = Boolean(paper.id) || saved.mode === 'local'
 
   return (
     <article className={rank ? 'paper' : 'paper no-rank'}>
@@ -52,9 +68,11 @@ export function PaperCard({ paper, rank, linkState, defaultAbstractExpanded, onA
           {rank}
         </span>
       ) : null}
-      <button className="save-toggle" type="button" aria-pressed={isSaved} aria-label={saveLabel} title={saveLabel} onClick={toggleSave}>
-        <Icon name={`${isSaved ? 'fas' : 'far'} fa-bookmark`} />
-      </button>
+      {canSave && (
+        <button className="save-toggle" type="button" aria-pressed={isSaved} aria-label={saveLabel} title={saveLabel} onClick={toggleSave}>
+          <Icon name={`${isSaved ? 'fas' : 'far'} fa-bookmark`} />
+        </button>
+      )}
       <h3 className="paper-title">
         {detailsHref ? (
           <Link to={detailsHref} state={linkState}>
@@ -104,6 +122,8 @@ export function PaperCard({ paper, rank, linkState, defaultAbstractExpanded, onA
         <button className="btn btn-ghost btn-sm copy-citation" type="button" onClick={copyCitation}>
           <Icon name="far fa-copy" /> Copy citation
         </button>
+        {collections && saved.mode === 'server' && Boolean(paper.id) && <CollectionPicker paper={paper} />}
+        {actions}
       </div>
     </article>
   )

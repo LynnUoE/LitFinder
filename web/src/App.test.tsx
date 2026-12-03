@@ -13,6 +13,15 @@ describe('App shell', () => {
     expect(document.title).toBe('Page not found · LitFinder')
   })
 
+  it.each(['/collections', '/collections/3', '/history'])(
+    'answers %s with "Page not found" when the server offers no sign-in',
+    (route) => {
+      renderPage(<App />, { route })
+      expect(screen.getByRole('heading', { name: 'Page not found' })).toBeInTheDocument()
+      expect(screen.queryByRole('link', { name: 'Collections' })).not.toBeInTheDocument()
+    },
+  )
+
   it('marks the current page in the main navigation', () => {
     renderPage(<App />, { route: '/saved' })
     expect(screen.getByRole('link', { name: 'Saved' })).toHaveAttribute('aria-current', 'page')

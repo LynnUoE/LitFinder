@@ -1,9 +1,18 @@
 import { screen, waitFor, within } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Paper, PublicationResult } from '../api/types'
 import { formatBibtex } from '../lib/format'
 import { STORAGE_KEYS } from '../lib/storage'
-import { agentResult, analysisResult, publicationResult, searchResult } from '../test/fixtures'
+import { setCsrfToken } from '../api/client'
+import {
+  agentResult,
+  analysisResult,
+  meGithub,
+  publicationResult,
+  savedIdsOf,
+  savedPaper,
+  searchResult,
+} from '../test/fixtures'
 import { json, mockApi, type MockHandler } from '../test/mockApi'
 import { renderPage } from '../test/renderPage'
 import { PaperRoute } from './PaperPage'
@@ -348,5 +357,55 @@ describe('PaperPage: the back link', () => {
     expect(screen.getByRole('link', { name: 'Back' })).toHaveAttribute('href', '/')
     expect(screen.queryByRole('link', { name: 'Back to results' })).not.toBeInTheDocument()
     await waitFor(() => expect(h1()).toBeInTheDocument())
+  })
+})
+
+describe('PaperPage: signed in', () => {
+  afterEach(() => setCsrfToken(null))
+  const stored = savedPaper(attention, 5)
+
+  it("renders a saved paper from the account's snapshot while the record loads (a new tab)", async () => {
+    const details = deferred<Response>()
+    const { calls } = mockApi({
+      'GET /api/saved/ids': () => json(savedIdsOf(stored)),
+      'GET /api/saved/:id': () => json({ status: 'success', saved: stored }),
+      'GET /api/publication/:id': () => details.promise,
+    })
+    renderPage(<PaperRoute />, { route: pageOf(ATTENTION), me: meGithub })
+    await waitFor(() => expect(h1()).toHaveTextContent('Attention Is All You Need'))
+    expect(within(references()).getByText('Loading…')).toBeInTheDocument()
+    expect(calls.find((c) => c.path === '/api/saved/5')?.method).toBe('GET')
+    expect(screen.getByRole('button', { name: 'Saved' })).toHaveAttribute('aria-pressed', 'true')
+
+    details.resolve(json(publicationResult))
+    await waitFor(() => expect(within(references()).getAllByRole('link').length).toBeGreaterThan(0))
+  })
+
+  it("falls back to the account's snapshot when the record can't be loaded", async () => {
+    mockApi({
+      'GET /api/saved/ids': () => json(savedIdsOf(stored)),
+      'GET /api/saved/:id': async () => {
+        // Arrives after the record has failed
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        return json({ status: 'success', saved: stored })
+      },
+      'GET /api/publication/:id': () => json({ status: 'error', message: 'OpenAlex is unavailable' }, 502),
+    })
+    renderPage(<PaperRoute />, { route: pageOf(ATTENTION), me: meGithub })
+    expect(await screen.findByRole('heading', { name: "Couldn't load this paper" })).toBeInTheDocument()
+    await waitFor(() => expect(h1()).toHaveTextContent('Attention Is All You Need'))
+    expect(within(references()).getByText("Couldn't load references.")).toBeInTheDocument()
+    expect(document.querySelector('.pub-abstract')).toHaveTextContent(/^The dominant sequence transduction models/)
+  })
+
+  it('asks the account for nothing when the paper is not saved', async () => {
+    const { calls } = mockApi({
+      'GET /api/saved/ids': () => json(savedIdsOf()),
+      'GET /api/publication/:id': () => json({ status: 'error', message: 'No publication found' }, 404),
+    })
+    renderPage(<PaperRoute />, { route: pageOf(ATTENTION), me: meGithub })
+    expect(await screen.findByRole('heading', { name: "Couldn't load this paper" })).toBeInTheDocument()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(calls.map((c) => c.path).sort()).toEqual(['/api/publication/W2963403868', '/api/saved/ids'])
   })
 })

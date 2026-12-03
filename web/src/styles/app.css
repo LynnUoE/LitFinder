@@ -572,3 +572,164 @@ h1, h2, h3, h4 { line-height: 1.25; margin: 0 0 0.5em; }
     .timeline-tools { margin-left: 0; }
     .timeline-tools code { display: none; }
 }
+
+/* ---------------------------------------------------------------- accounts */
+
+/* A control that ignores input while a change is on its way: disabling it would drop keyboard focus */
+.btn[aria-disabled="true"] { opacity: 0.55; cursor: not-allowed; }
+.btn-primary[aria-disabled="true"]:hover { background: var(--primary); }
+.btn-ghost[aria-disabled="true"]:hover { background: transparent; color: var(--text-2); }
+/* A page heading focused by script after a change (the list it heads changed): no ring */
+h1[tabindex="-1"]:focus-visible { outline: none; }
+
+/* A page link's icon, label and count stay on one line; where the labels don't fit they are hidden
+   from sight but still name the link for screen readers */
+.site-nav a { white-space: nowrap; position: relative; }
+.brand { flex: none; }
+
+/* The header's right side: the page links, then the account area */
+.header-right { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.account { position: relative; display: flex; align-items: center; }
+.account-menu { position: relative; }
+.account-menu summary, .collection-picker summary { list-style: none; cursor: pointer; }
+.account-menu summary::-webkit-details-marker, .collection-picker summary::-webkit-details-marker { display: none; }
+.account-menu summary {
+    display: flex; align-items: center; gap: 8px; padding: 4px 8px 4px 4px; border-radius: 999px;
+    color: var(--text-2); font-size: 14px; font-weight: 500;
+}
+.account-menu summary:hover, .account-menu[open] summary { background: var(--surface-2); color: var(--text); }
+.account-name { max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account-caret { font-size: 10px; color: var(--text-3); }
+.avatar {
+    width: 28px; height: 28px; border-radius: 50%; flex: none; object-fit: cover;
+    background: var(--primary-soft); border: 1px solid var(--border);
+}
+.avatar-initials {
+    display: grid; place-items: center; color: var(--primary); font-size: 11px; font-weight: 700; letter-spacing: 0.02em;
+}
+.account-panel {
+    position: absolute; right: 0; top: calc(100% + 8px); z-index: 25; width: 250px;
+    display: flex; flex-direction: column; align-items: stretch; gap: 6px;
+    padding: 14px; background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--radius-sm); box-shadow: var(--shadow);
+}
+.account-panel .btn { justify-content: flex-start; }
+.account-who { margin: 0 0 6px; display: flex; flex-direction: column; font-size: 13px; color: var(--text-3); }
+.account-who strong { color: var(--text); font-size: 14px; overflow-wrap: anywhere; }
+.account-delete { color: var(--danger); }
+
+/* An info banner: papers to import, the browser-only notice on the Saved page */
+.notice {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px;
+    margin: 0 0 16px; padding: 12px 16px; border-radius: var(--radius-sm);
+    background: var(--primary-soft); color: var(--text); font-size: 14px;
+    border: 1px solid color-mix(in srgb, var(--primary) 22%, var(--border));
+}
+.notice > i { color: var(--primary); }
+.notice p { margin: 0; flex: 1 1 220px; }
+.notice-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.notice .provider-buttons .btn { padding: 6px 11px; font-size: 13px; }
+/* Under the header, above the page */
+.layout-notice { padding-top: 14px; }
+.layout-notice .notice, .layout-notice .form-error { margin: 0; }
+.auth-error > span { flex: 1; }
+.notice-close { color: inherit; padding: 0 2px; }
+
+/* Sign-in: the dialog, and the prompt pages show a signed-out visitor */
+dialog.signin-dialog {
+    width: min(420px, calc(100vw - 32px)); padding: 26px 28px 20px; margin: auto;
+    background: var(--surface); color: var(--text);
+    border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow);
+}
+dialog.signin-dialog::backdrop { background: rgba(15, 18, 32, 0.45); }
+.signin-dialog h2 { font-size: 20px; margin-bottom: 6px; }
+.signin-reason { color: var(--text-2); margin: 0 0 14px; }
+.signin-dialog .provider-buttons { flex-direction: column; margin-top: 14px; }
+.signin-dialog .provider-buttons .btn { width: 100%; }
+.signin-dialog .note { margin: 14px 0 6px; }
+.signin-cancel { float: right; }
+.provider-buttons { justify-content: center; }
+.signin-extra { justify-content: center; margin-top: 10px; }
+
+/* ------------------------------------------------------------- collections */
+
+.collection-picker { position: relative; }
+.collection-picker summary { display: inline-flex; }
+.collection-picker[open] summary { background: var(--surface-2); color: var(--text); }
+.collection-popover {
+    position: absolute; left: 0; top: calc(100% + 6px); z-index: 15;
+    width: min(280px, calc(100vw - 48px)); padding: 12px;
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--radius-sm); box-shadow: var(--shadow);
+}
+/* Opens leftwards from its button when there is no room on the right (set by the picker) */
+.collection-popover.align-right { left: auto; right: 0; }
+.collection-popover .form-error { margin: 0 0 8px; }
+.collection-popover .note { margin: 0 0 8px; }
+.collection-options {
+    border: 0; margin: 0 0 10px; padding: 0; display: flex; flex-direction: column; gap: 6px;
+    max-height: 220px; overflow-y: auto;
+}
+.collection-options .check { overflow-wrap: anywhere; }
+.collection-new { display: flex; gap: 6px; }
+.collection-new .input { padding: 6px 10px; font-size: 13px; min-width: 0; }
+
+.collection-create { display: flex; gap: 8px; margin: 14px 0 18px; }
+.collection-create .input { flex: 1; min-width: 0; }
+.collection-list { display: flex; flex-direction: column; }
+.collection-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px 16px; flex-wrap: wrap;
+    margin-bottom: 10px; padding: 14px 18px;
+}
+.collection-name { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; min-width: 0; }
+.collection-name a { font-weight: 600; font-size: 16px; overflow-wrap: anywhere; }
+.collection-name .muted, .history-meta { color: var(--text-3); font-size: 13px; }
+.collection-rename { display: flex; gap: 8px; flex: 1; flex-wrap: wrap; }
+.collection-rename .input { flex: 1 1 200px; min-width: 0; }
+.collection-rename-error { flex: 0 0 100%; margin: 0; }
+
+/* ---------------------------------------------------------------- history */
+
+.history-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.history-row {
+    display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: 12px; align-items: start;
+    padding: 14px 16px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+}
+.history-row > i { color: var(--text-3); margin-top: 4px; }
+.history-row > i.fa-wand-magic-sparkles { color: #8a5cf6; }
+.history-query { color: var(--text); font-weight: 600; overflow-wrap: anywhere; }
+.history-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 4px; }
+.history-meta .chip { font-size: 12px; padding: 2px 9px; }
+
+/* A saved agent answer: where it came from, and running it again */
+.run-note {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    margin-bottom: 12px; font-size: 14px;
+}
+.run-note .muted { color: var(--text-3); }
+
+/* Signed in, the header holds four page links and the account menu: the name goes first, then the
+   page links' labels */
+@media (max-width: 820px) {
+    .site-header.signed-in .account-name { display: none; }
+}
+@media (max-width: 680px) {
+    .site-header.signed-in .site-nav a span.label {
+        display: inline; position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+        overflow: hidden; clip: rect(0, 0, 0, 0); border: 0;
+    }
+}
+
+@media (max-width: 560px) {
+    .site-nav a { padding: 7px 9px; }
+    .site-nav a span.label {
+        display: inline; position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+        overflow: hidden; clip: rect(0, 0, 0, 0); border: 0;
+    }
+    .account .label, .account-caret { display: none; }
+    .account-menu summary { padding: 3px; }
+    .collection-popover { position: static; width: 100%; margin-top: 8px; box-shadow: none; }
+    .collection-picker[open] { flex-basis: 100%; }
+    .collection-create { flex-direction: column; }
+    dialog.signin-dialog { padding: 22px 18px 16px; }
+}

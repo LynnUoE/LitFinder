@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { analysisResult, publicationResult, searchResult } from '../test/fixtures'
 import { json, mockApi } from '../test/mockApi'
-import { ApiError, api, apiRequest, setCsrfToken } from './client'
+import { ApiError, api, apiRequest, setCsrfToken, signInUrl } from './client'
 
 afterEach(() => {
   setCsrfToken(null)
@@ -163,5 +163,115 @@ describe('api endpoints', () => {
     })
     const error = await apiErrorOf(api.health())
     expect(error.status).toBe(503)
+  })
+})
+
+describe('account and library endpoints', () => {
+  it('calls each endpoint with its method and path, and the CSRF token on writes only', async () => {
+    const ok = () => json({ status: 'success' })
+    const { calls } = mockApi({
+      'GET /api/me': ok,
+      'POST /api/auth/logout': ok,
+      'DELETE /api/me': ok,
+      'GET /api/saved': ok,
+      'GET /api/saved/ids': ok,
+      'GET /api/saved/:id': ok,
+      'POST /api/saved': ok,
+      'DELETE /api/saved/:id': ok,
+      'DELETE /api/saved': ok,
+      'POST /api/saved/import': ok,
+      'GET /api/collections': ok,
+      'POST /api/collections': ok,
+      'GET /api/collections/:id': ok,
+      'PATCH /api/collections/:id': ok,
+      'DELETE /api/collections/:id': ok,
+      'PUT /api/collections/:id/papers/:savedId': ok,
+      'DELETE /api/collections/:id/papers/:savedId': ok,
+      'GET /api/history': ok,
+      'DELETE /api/history/:id': ok,
+      'DELETE /api/history': ok,
+      'GET /api/agent-runs/:id': ok,
+    })
+    setCsrfToken('token-1')
+    const paper = searchResult.results[0]
+    await api.me()
+    await api.logout()
+    await api.deleteAccount()
+    await api.saved.list()
+    await api.saved.ids()
+    await api.saved.get(3)
+    await api.saved.save(paper)
+    await api.saved.remove(3)
+    await api.saved.clear()
+    await api.saved.importPapers([paper])
+    await api.collections.list()
+    await api.collections.create('Chapter 2')
+    await api.collections.get(5)
+    await api.collections.rename(5, 'Chapter 3')
+    await api.collections.remove(5)
+    await api.collections.addPaper(5, 3)
+    await api.collections.removePaper(5, 3)
+    await api.history.list()
+    await api.history.list({ limit: 30, before: 120 })
+    await api.history.remove(8)
+    await api.history.clear()
+    await api.agentRun(9)
+
+    expect(calls.map((c) => `${c.method} ${c.path}${c.query.size ? `?${c.query}` : ''}`)).toEqual([
+      'GET /api/me',
+      'POST /api/auth/logout',
+      'DELETE /api/me',
+      'GET /api/saved',
+      'GET /api/saved/ids',
+      'GET /api/saved/3',
+      'POST /api/saved',
+      'DELETE /api/saved/3',
+      'DELETE /api/saved',
+      'POST /api/saved/import',
+      'GET /api/collections',
+      'POST /api/collections',
+      'GET /api/collections/5',
+      'PATCH /api/collections/5',
+      'DELETE /api/collections/5',
+      'PUT /api/collections/5/papers/3',
+      'DELETE /api/collections/5/papers/3',
+      'GET /api/history',
+      'GET /api/history?limit=30&before=120',
+      'DELETE /api/history/8',
+      'DELETE /api/history',
+      'GET /api/agent-runs/9',
+    ])
+    for (const call of calls) {
+      expect(call.credentials).toBe('same-origin')
+      expect(call.headers.get('X-CSRF-Token')).toBe(call.method === 'GET' ? null : 'token-1')
+    }
+    expect(calls[6].body).toEqual({ paper })
+    expect(calls[9].body).toEqual({ papers: [paper] })
+    expect(calls[11].body).toEqual({ name: 'Chapter 2' })
+    expect(calls[13].body).toEqual({ name: 'Chapter 3' })
+    // No body on the other writes, so no Content-Type
+    expect(calls[7].headers.get('Content-Type')).toBeNull()
+    expect(calls[15].headers.get('Content-Type')).toBeNull()
+  })
+
+  it('passes the error code of a library error', async () => {
+    mockApi({
+      'GET /api/saved': () => json({ status: 'error', message: 'Sign in to continue.', code: 'unauthenticated' }, 401),
+      'POST /api/collections': () =>
+        json({ status: 'error', message: 'You already have a collection called "Thesis".', code: 'conflict' }, 409),
+    })
+    expect(await apiErrorOf(api.saved.list())).toMatchObject({ status: 401, code: 'unauthenticated' })
+    expect(await apiErrorOf(api.collections.create('Thesis'))).toMatchObject({
+      status: 409,
+      code: 'conflict',
+      message: 'You already have a collection called "Thesis".',
+    })
+  })
+
+  it('builds sign-in links that come back to a path on this site', () => {
+    expect(signInUrl('github', '/results?q=graph neural networks&mode=agent')).toBe(
+      '/api/auth/github/login?next=%2Fresults%3Fq%3Dgraph%20neural%20networks%26mode%3Dagent',
+    )
+    expect(signInUrl('google', '/')).toBe('/api/auth/google/login?next=%2F')
   })
 })

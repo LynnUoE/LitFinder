@@ -2,7 +2,18 @@
  * Canned API responses, shaped exactly like the backend's. Copy one (structuredClone) before
  * changing it in a test.
  */
-import type { AgentResult, AnalysisResult, Me, Paper, PublicationResult, SearchResult } from '../api/types'
+import type {
+  AgentResult,
+  AnalysisResult,
+  Collection,
+  HistoryEntry,
+  Me,
+  Paper,
+  PublicationResult,
+  SavedIdsResult,
+  SavedPaper,
+  SearchResult,
+} from '../api/types'
 
 const attention: Paper = {
   id: 'W2963403868',
@@ -272,4 +283,40 @@ export const meGoogle: Me = {
     created_at: '2026-12-02T11:00:00+00:00',
   },
   csrf_token: 'test-csrf-token-2',
+}
+
+// ---------------------------------------------------------------- the signed-in user's library
+
+/** A SavedPaper as GET /api/saved returns it: the paper's snapshot fields only */
+export function savedPaper(paper: Paper, savedId: number, collectionIds: number[] = []): SavedPaper {
+  const { id, title, authors, publication_date, journal, abstract, doi, url, citations, open_access, type } = paper
+  return {
+    saved_id: savedId,
+    paper_id: id,
+    saved_at: `2026-12-0${(savedId % 9) + 1}T10:00:00+00:00`,
+    collection_ids: collectionIds,
+    paper: { id, title, authors, publication_date, journal, abstract, doi, url, citations, open_access, type },
+  }
+}
+
+/** GET /api/saved/ids for these saved papers */
+export function savedIdsOf(...saved: SavedPaper[]): SavedIdsResult {
+  return { status: 'success', saved: saved.map(({ saved_id, paper_id }) => ({ saved_id, paper_id })) }
+}
+
+export function collection(id: number, name: string, paperCount = 0): Collection {
+  return { id, name, paper_count: paperCount, created_at: '2026-12-02T10:00:00+00:00' }
+}
+
+export function historyEntry(id: number, query: string, extra: Partial<HistoryEntry> = {}): HistoryEntry {
+  return {
+    id,
+    mode: 'search',
+    query,
+    filters: {},
+    result_count: 20,
+    agent_run_id: null,
+    created_at: '2026-12-02T10:00:00+00:00',
+    ...extra,
+  }
 }
