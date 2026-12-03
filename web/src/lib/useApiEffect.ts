@@ -6,6 +6,9 @@ import { useEffect, type DependencyList } from 'react'
  * Deferring the start means StrictMode's development mount, unmount and remount sends (and pays
  * for) one request, not two: the first mount's timer is cleared before it fires. `run` handles its
  * own errors; a rejection after the abort is ignored.
+ *
+ * Pass a plain arrow that returns the promise (`(signal) => load(signal)`, or a `.then` chain), not
+ * an `async` one: the exhaustive-deps check treats `run` as an effect callback and warns on async ones.
  */
 export function useApiEffect(run: (signal: AbortSignal) => Promise<void>, deps: DependencyList): void {
   useEffect(() => {

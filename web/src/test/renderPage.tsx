@@ -1,5 +1,6 @@
 /**
- * Render a page or component the way the app does (StrictMode, a router), at a given URL.
+ * Render a page or component the way the app does (StrictMode, a router, the toast and
+ * saved-paper providers), at a given URL.
  */
 import { render } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -7,6 +8,8 @@ import { StrictMode, type ReactElement } from 'react'
 import { MemoryRouter, useLocation, type Location } from 'react-router'
 import type { Paper } from '../api/types'
 import { STORAGE_KEYS, writeJson } from '../lib/storage'
+import { SavedProvider } from '../state/saved'
+import { ToastProvider } from '../state/toast'
 
 export interface RenderPageOptions {
   /** The URL to start at, e.g. "/results?q=graph+neural+networks"; default "/" */
@@ -33,8 +36,12 @@ export function renderPage(ui: ReactElement, { route = '/', state, savedLocal }:
   const result = render(
     <StrictMode>
       <MemoryRouter initialEntries={[{ pathname: route.split('?')[0], search: searchOf(route), state }]}>
-        {ui}
-        <LocationProbe onChange={(location) => (current = location)} />
+        <ToastProvider>
+          <SavedProvider>
+            {ui}
+            <LocationProbe onChange={(location) => (current = location)} />
+          </SavedProvider>
+        </ToastProvider>
       </MemoryRouter>
     </StrictMode>,
   )

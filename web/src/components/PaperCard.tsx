@@ -1,0 +1,144 @@
+/**
+ * A paper in a list (results and saved papers): title, authors, badges, abstract, the agent's
+ * reason, and the save, open, details and copy actions.
+ */
+import { useEffect, useId, useRef, useState } from 'react'
+import { Link } from 'react-router'
+import type { Paper } from '../api/types'
+import { copyText } from '../lib/clipboard'
+import { cleanTitle, formatAuthors, formatCitation, formatNumber, paperUrl, typeLabel, yearOf } from '../lib/format'
+import { useSaved } from '../state/saved'
+import { useToast } from '../state/toast'
+import { Icon } from './Icon'
+
+interface PaperCardProps {
+  paper: Paper
+  /** The position in the server's order; saved papers show none */
+  rank?: number
+  /** Router state for the links to the detail page: {from: 'results'} or {paper} */
+  linkState?: unknown
+}
+
+export function PaperCard({ paper, rank, linkState }: PaperCardProps) {
+  const saved = useSaved()
+  const toast = useToast()
+  const isSaved = saved.isSaved(paper.id)
+  const title = cleanTitle(paper.title)
+  const url = paperUrl(paper)
+  const year = yearOf(paper)
+  const type = typeLabel(paper.type)
+  const abstract = (paper.abstract || '').trim()
+  const detailsHref = paper.id ? `/paper?id=${encodeURIComponent(paper.id)}` : null
+
+  const toggleSave = async () => {
+    const outcome = await saved.toggle(paper)
+    if (outcome === 'saved') toast('Saved')
+    else if (outcome === 'removed') toast('Removed from saved')
+  }
+
+  const copyCitation = async () => {
+    toast((await copyText(formatCitation(paper))) ? 'Citation copied' : "Couldn't copy to the clipboard")
+  }
+
+  const saveLabel = isSaved ? 'Remove from saved' : 'Save for later'
+
+  return (
+    <article className={rank ? 'paper' : 'paper no-rank'}>
+      {rank ? (
+        <span className="paper-rank" aria-label={`Rank ${rank}`}>
+          {rank}
+        </span>
+      ) : null}
+      <button className="save-toggle" type="button" aria-pressed={isSaved} aria-label={saveLabel} title={saveLabel} onClick={toggleSave}>
+        <Icon name={`${isSaved ? 'fas' : 'far'} fa-bookmark`} />
+      </button>
+      <h3 className="paper-title">
+        {detailsHref ? (
+          <Link to={detailsHref} state={linkState}>
+            {title}
+          </Link>
+        ) : (
+          title
+        )}
+      </h3>
+      <div className="paper-byline">
+        <span>{formatAuthors(paper.authors)}</span>
+        {paper.journal && <span className="dot venue">{paper.journal}</span>}
+        {year && <span className="dot">{year}</span>}
+      </div>
+      <div className="paper-badges">
+        {type && <span className="badge badge-type">{type}</span>}
+        <span className="badge">
+          <Icon name="fas fa-quote-right" /> {formatNumber(paper.citations)} citations
+        </span>
+        {paper.open_access && (
+          <span className="badge badge-oa">
+            <Icon name="fas fa-lock-open" /> Open access
+          </span>
+        )}
+      </div>
+      {/* Keyed by the text, so a card that is handed another paper measures and collapses afresh */}
+      <Abstract key={abstract} text={abstract} />
+      {paper.agent_reason && (
+        <div className="paper-reason">
+          <strong>
+            <Icon name="fas fa-wand-magic-sparkles" /> Why it's here:
+          </strong>{' '}
+          {paper.agent_reason}
+        </div>
+      )}
+      <div className="paper-actions">
+        {url && (
+          <a className="btn btn-ghost btn-sm" href={url} target="_blank" rel="noopener">
+            <Icon name="fas fa-arrow-up-right-from-square" /> Open paper
+          </a>
+        )}
+        {detailsHref && (
+          <Link className="btn btn-ghost btn-sm" to={detailsHref} state={linkState}>
+            <Icon name="fas fa-circle-info" /> Details
+          </Link>
+        )}
+        <button className="btn btn-ghost btn-sm copy-citation" type="button" onClick={copyCitation}>
+          <Icon name="far fa-copy" /> Copy citation
+        </button>
+      </div>
+    </article>
+  )
+}
+
+/** Three lines of the abstract, with "Show full abstract" only when that cuts it off */
+function Abstract({ text }: { text: string }) {
+  const id = useId()
+  const paragraph = useRef<HTMLParagraphElement>(null)
+  const [clipped, setClipped] = useState(false)
+  const [expanded, setExpanded] = useState(false)
+
+  useEffect(() => {
+    const element = paragraph.current
+    if (!element) return
+    // Measure after layout; the clamp hides the overflow, so a taller content box means cut-off text
+    const frame = requestAnimationFrame(() => {
+      if (element.scrollHeight > element.clientHeight + 2) setClipped(true)
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [text])
+
+  if (!text) return <p className="paper-abstract missing">No abstract available in OpenAlex.</p>
+  return (
+    <>
+      <p ref={paragraph} id={id} className={expanded ? 'paper-abstract' : 'paper-abstract clamped'}>
+        {text}
+      </p>
+      <button
+        className="link-btn toggle-abstract"
+        type="button"
+        hidden={!clipped}
+        aria-expanded={expanded}
+        aria-controls={id}
+        onClick={() => setExpanded((open) => !open)}
+      >
+        {expanded ? 'Show less' : 'Show full abstract'}
+      </button>
+    </>
+  )
+}
