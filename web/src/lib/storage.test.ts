@@ -2,11 +2,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Paper } from '../api/types'
 import {
   STORAGE_KEYS,
+  addRecentSearch,
   isPaper,
   isRecentSearch,
   readJson,
   readList,
   readMap,
+  readSeen,
+  rememberSeen,
   removeItem,
   resultCacheKey,
   writeJson,
@@ -129,5 +132,30 @@ describe('key names', () => {
     expect(STORAGE_KEYS.recent).toBe('litfinder_recent')
     expect(STORAGE_KEYS.seen).toBe('litfinder_seen')
     expect(resultCacheKey('?q=foo&mode=agent')).toBe('litfinder_result:?q=foo&mode=agent')
+  })
+})
+
+describe('recent searches and seen papers', () => {
+  it('keeps one recent entry per query, newest first, at most 6', () => {
+    for (const query of ['a', 'b', 'c', 'd', 'e', 'f', 'g']) addRecentSearch(query, 'search')
+    addRecentSearch('d', 'agent')
+    expect(readList(STORAGE_KEYS.recent, isRecentSearch)).toEqual([
+      { query: 'd', mode: 'agent' },
+      { query: 'g', mode: 'search' },
+      { query: 'f', mode: 'search' },
+      { query: 'e', mode: 'search' },
+      { query: 'c', mode: 'search' },
+      { query: 'b', mode: 'search' },
+    ])
+  })
+
+  it('remembers seen papers by id across searches, skipping papers without one', () => {
+    rememberSeen([{ ...paper, rank: 1 }, { ...paper, id: '', title: 'No id' }])
+    rememberSeen([{ ...paper, id: 'W2', rank: 2 }])
+    expect(readSeen('W1')).toEqual({ ...paper, rank: 1 })
+    expect(readSeen('W2')?.rank).toBe(2)
+    expect(readSeen('')).toBeUndefined()
+    expect(readSeen('W3')).toBeUndefined()
+    expect(Object.keys(JSON.parse(sessionStorage.getItem(STORAGE_KEYS.seen) ?? '{}'))).toEqual(['W1', 'W2'])
   })
 })

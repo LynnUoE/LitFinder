@@ -14,7 +14,7 @@ import {
   type ReactNode,
   type Ref,
 } from 'react'
-import { useNavigate } from 'react-router'
+import { useLocation, useNavigate } from 'react-router'
 import type { SearchMode } from '../api/types'
 import { TYPE_LABELS } from '../lib/format'
 import { resultsUrl, type Search } from '../lib/searchParams'
@@ -52,6 +52,7 @@ const toInt = (value: string): number | null => parseInt(value, 10) || null
 
 export function SearchForm({ initial = {}, compact = false, autoFocus, onModeChange, notice, ref }: SearchFormProps) {
   const navigate = useNavigate()
+  const location = useLocation()
   const form = useRef<HTMLFormElement>(null)
   const textarea = useRef<HTMLTextAreaElement>(null)
 
@@ -134,7 +135,10 @@ export function SearchForm({ initial = {}, compact = false, autoFocus, onModeCha
       showError('"From year" is after "To year".')
       return
     }
-    navigate(resultsUrl(search))
+    const url = resultsUrl(search)
+    // The search on screen again replaces the entry instead of adding a copy, as reloading the page
+    // did; the results page then starts afresh (cached answer, or a new search after a failure)
+    navigate(url, { replace: url === location.pathname + location.search })
   }
 
   return (

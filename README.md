@@ -272,7 +272,7 @@ Both call the same `tools.py` code.
 | `POST /api/process-query` | Structured query analysis without searching |
 | `GET /api/health_check` | Health, request stats and usage. Also checks that the LLM provider accepts the API key (free, at most every 5 minutes) and answers `503` with `"status": "unhealthy"` if it doesn't, e.g. when the key has expired |
 
-Errors return a JSON body with `status: "error"` and a `message`. LLM or OpenAlex failures return `502`, unknown publications and GET requests to unknown `/api/...` paths `404` (a POST, PUT or DELETE to an unknown path gets `405`), and invalid input `400` or `422`.
+Errors return a JSON body with `status: "error"` and a `message`. LLM or OpenAlex failures return `502`, unknown publications and GET requests to unknown `/api/...` paths `404` (a POST, PUT or DELETE to an unknown path gets `405`), invalid input `400` or `422`, and a usage limit `429` with a `Retry-After` header, plus `retry_after` (seconds) and `code: "rate_limited"` in the body.
 
 ## Testing
 

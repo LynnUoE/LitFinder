@@ -15,8 +15,10 @@ export const STORAGE_KEYS = {
   recent: 'litfinder_recent',
   /** sessionStorage: {[paperId]: Paper} seen in results, for the detail page's instant render */
   seen: 'litfinder_seen',
-  /** sessionStorage: {[location.key]: scrollY} */
+  /** sessionStorage: {[history entry key]: scrollY} */
   scroll: 'litfinder_scroll',
+  /** sessionStorage: {[history entry key]: the results page's sort, filters and open panels} */
+  resultsView: 'litfinder_results_view',
   /** sessionStorage: set once the import banner is dismissed */
   importDismissed: 'litfinder_import_dismissed',
   /** sessionStorage: a paper to save after sign-in */
@@ -111,4 +113,27 @@ export function isPaper(value: unknown): value is Paper {
 
 export function isRecentSearch(value: unknown): value is RecentSearch {
   return isRecord(value) && typeof value.query === 'string' && (value.mode === 'search' || value.mode === 'agent')
+}
+
+// ---------------------------------------------------------------- recent searches and seen papers
+
+const MAX_RECENT = 6
+
+/** Put a search at the front of this browser's recent searches (one entry per query, at most 6) */
+export function addRecentSearch(query: string, mode: SearchMode): void {
+  const recent = readList(STORAGE_KEYS.recent, isRecentSearch).filter((r) => r.query !== query)
+  writeJson(STORAGE_KEYS.recent, [{ query, mode }, ...recent].slice(0, MAX_RECENT))
+}
+
+/** Remember papers shown in results, so the detail page can render them before its request returns */
+export function rememberSeen(papers: Paper[]): void {
+  const seen = readMap(STORAGE_KEYS.seen, isPaper, 'session')
+  for (const paper of papers) if (paper.id) seen[paper.id] = paper
+  writeJson(STORAGE_KEYS.seen, seen, 'session')
+}
+
+/** A paper remembered by rememberSeen, if any */
+export function readSeen(paperId: string): Paper | undefined {
+  const seen = readMap(STORAGE_KEYS.seen, isPaper, 'session')
+  return Object.hasOwn(seen, paperId) ? seen[paperId] : undefined
 }

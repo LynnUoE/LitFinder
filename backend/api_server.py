@@ -131,7 +131,8 @@ def enforce_usage_limits():
     if blocked is None:
         return None
     logger.warning(f"Usage limit hit: {bucket} from {request.remote_addr}")
-    response = jsonify({'status': 'error', 'message': blocked.message, 'retry_after': blocked.retry_after})
+    response = jsonify({'status': 'error', 'message': blocked.message, 'code': 'rate_limited',
+                        'retry_after': blocked.retry_after})
     response.status_code = 429
     response.headers['Retry-After'] = str(blocked.retry_after)
     return response

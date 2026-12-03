@@ -272,7 +272,7 @@ claude mcp add litfinder -s user -- /absolute/path/to/.venv/bin/python /absolute
 | `POST /api/process-query` | 只做结构化查询分析，不检索 |
 | `GET /api/health_check` | 健康状态、请求统计和用量。同时检查 LLM 服务商是否接受 API key（不产生费用，最多每 5 分钟一次）；不接受时（例如 key 过期）返回 `503` 和 `"status": "unhealthy"` |
 
-出错时返回的 JSON 包含 `status: "error"` 和 `message`。LLM 或 OpenAlex 出错返回 `502`，找不到论文或对不存在的 `/api/...` 路径发 GET 请求返回 `404`（对不存在的路径发 POST、PUT 或 DELETE 请求返回 `405`），输入不合法返回 `400` 或 `422`。
+出错时返回的 JSON 包含 `status: "error"` 和 `message`。LLM 或 OpenAlex 出错返回 `502`，找不到论文或对不存在的 `/api/...` 路径发 GET 请求返回 `404`（对不存在的路径发 POST、PUT 或 DELETE 请求返回 `405`），输入不合法返回 `400` 或 `422`，超出用量限制返回 `429`，带 `Retry-After` 响应头，响应体里有 `code: "rate_limited"` 和 `retry_after`（秒）。
 
 ## 测试
 

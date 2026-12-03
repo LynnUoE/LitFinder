@@ -17,9 +17,12 @@ interface PaperCardProps {
   rank?: number
   /** Router state for the links to the detail page: {from: 'results'} or {paper} */
   linkState?: unknown
+  /** Show the full abstract from the start (the results page brings expanded abstracts back on Back) */
+  defaultAbstractExpanded?: boolean
+  onAbstractToggle?: (expanded: boolean) => void
 }
 
-export function PaperCard({ paper, rank, linkState }: PaperCardProps) {
+export function PaperCard({ paper, rank, linkState, defaultAbstractExpanded, onAbstractToggle }: PaperCardProps) {
   const saved = useSaved()
   const toast = useToast()
   const isSaved = saved.isSaved(paper.id)
@@ -78,7 +81,7 @@ export function PaperCard({ paper, rank, linkState }: PaperCardProps) {
         )}
       </div>
       {/* Keyed by the text, so a card that is handed another paper measures and collapses afresh */}
-      <Abstract key={abstract} text={abstract} />
+      <Abstract key={abstract} text={abstract} defaultExpanded={defaultAbstractExpanded} onToggle={onAbstractToggle} />
       {paper.agent_reason && (
         <div className="paper-reason">
           <strong>
@@ -107,11 +110,20 @@ export function PaperCard({ paper, rank, linkState }: PaperCardProps) {
 }
 
 /** Three lines of the abstract, with "Show full abstract" only when that cuts it off */
-function Abstract({ text }: { text: string }) {
+function Abstract({
+  text,
+  defaultExpanded = false,
+  onToggle,
+}: {
+  text: string
+  defaultExpanded?: boolean
+  onToggle?: (expanded: boolean) => void
+}) {
   const id = useId()
   const paragraph = useRef<HTMLParagraphElement>(null)
-  const [clipped, setClipped] = useState(false)
-  const [expanded, setExpanded] = useState(false)
+  // An abstract shown in full was cut off before (the toggle only appears then), so it keeps its toggle
+  const [clipped, setClipped] = useState(defaultExpanded)
+  const [expanded, setExpanded] = useState(defaultExpanded)
 
   useEffect(() => {
     const element = paragraph.current
@@ -135,7 +147,10 @@ function Abstract({ text }: { text: string }) {
         hidden={!clipped}
         aria-expanded={expanded}
         aria-controls={id}
-        onClick={() => setExpanded((open) => !open)}
+        onClick={() => {
+          setExpanded(!expanded)
+          onToggle?.(!expanded)
+        }}
       >
         {expanded ? 'Show less' : 'Show full abstract'}
       </button>
