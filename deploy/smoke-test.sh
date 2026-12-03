@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# Start a LitFinder image and check that it serves the app, and that the agent's event stream
-# passes through the production Caddyfile event by event (CI's docker job runs this).
+# Start a LitFinder image and check that it serves the app, that the agent's event stream
+# passes through the production Caddyfile event by event, and that the agent stops when the
+# client disconnects (CI's docker job runs this).
 #
 #   deploy/smoke-test.sh                  # test litfinder:ci
 #   deploy/smoke-test.sh litfinder        # or another image
 #
 # SMOKE_PORT (default 5099) and SMOKE_CADDY_PORT (default 5098) are the host ports the app and
-# Caddy are published on, on 127.0.0.1 only. The containers get a placeholder API key and an
-# unreachable LLM endpoint, so no step contacts a paid API.
+# Caddy are published on, on 127.0.0.1 only. The app gets a placeholder API key, and its LLM is
+# a stub on the smoke network (app_env's default is a closed port), so no step contacts a paid
+# API.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -15,7 +17,7 @@ image=${1:-litfinder:ci}
 port=${SMOKE_PORT:-5099}
 caddy_port=${SMOKE_CADDY_PORT:-5098}
 network=litfinder-smoke
-containers=(litfinder-smoke litfinder-smoke-caddy)
+containers=(litfinder-smoke litfinder-smoke-caddy litfinder-smoke-llm)
 
 # The Caddy image production runs: deploy/docker-compose.prod.yml is the one place it is pinned
 caddy_image=$(sed -n 's/^ *image: *\(caddy:[^ ]*\).*/\1/p' deploy/docker-compose.prod.yml | head -n 1)
@@ -24,10 +26,50 @@ if [ -z "$caddy_image" ]; then
     exit 1
 fi
 
-# Every app container gets this env. Nothing listens on port 9, so an LLM call fails offline
-# after the SDK's retries, and the health check never asks the provider about the key.
+# Every app container gets this env, so the health check never asks the provider about the key.
+# Its LLM endpoint is a safe default: nothing listens on port 9, so an LLM call fails offline
+# after the SDK's retries. Run 1 overrides it with the stub LLM below.
 app_env=(-e OPENAI_API_KEY=ci-placeholder -e LLM_HEALTH_CHECK=false -e LLM_BASE_URL=http://127.0.0.1:9/v1
          -e HOST=0.0.0.0 -e DEBUG=false)
+
+# A stand-in LLM provider for run 1, started from the image under test: each chat completion
+# takes 2 s and asks for a tool that doesn't exist (so no tool goes online) until the request
+# sets tool_choice none, when it answers with no papers. It prints one line per call.
+IFS= read -r -d '' stub_llm <<'PY' || true  # read stops at the end of the text with status 1
+import json
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+class StubLLM(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
+        query = next(m["content"] for m in body["messages"] if m["role"] == "user")
+        print(f"LLM call: tool_choice={body.get('tool_choice')} query={query}", flush=True)
+        time.sleep(2)
+        if body.get("tool_choice") == "none":
+            message = {"role": "assistant", "content": json.dumps({"summary": "stub", "papers": [], "authors": []})}
+        else:
+            message = {"role": "assistant", "content": None, "tool_calls": [{
+                "id": f"call_{time.time_ns()}", "type": "function",
+                "function": {"name": "no_such_tool", "arguments": "{}"}}]}
+        data = json.dumps({
+            "id": "stub", "object": "chat.completion", "created": 0, "model": "stub",
+            "choices": [{"index": 0, "message": message,
+                         "finish_reason": "stop" if message["content"] else "tool_calls"}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12}}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+ThreadingHTTPServer(("0.0.0.0", 8000), StubLLM).serve_forever()
+PY
 
 remove_all() {
     for name in "${containers[@]}"; do
@@ -72,8 +114,11 @@ trap on_exit EXIT
 docker network create "$network" >/dev/null
 
 echo "Run 1: $image without a database, on http://127.0.0.1:$port"
+docker run -d --name litfinder-smoke-llm --network "$network" --network-alias llm \
+    "$image" python3 -I -c "$stub_llm" >/dev/null
+# The later -e wins: this run's LLM is the stub
 docker run -d --name litfinder-smoke --network "$network" --network-alias web \
-    -p "127.0.0.1:$port:5001" "${app_env[@]}" "$image" >/dev/null
+    -p "127.0.0.1:$port:5001" "${app_env[@]}" -e LLM_BASE_URL=http://llm:8000/v1 "$image" >/dev/null
 wait_for "http://127.0.0.1:$port/api/health_check" litfinder-smoke
 
 # The frontend's script, as index.html names it (Vite puts a content hash in the name)
@@ -148,8 +193,8 @@ docker run -d --name litfinder-smoke-caddy --network "$network" -e SITE_ADDRESS=
 wait_for "http://127.0.0.1:$caddy_port/api/health_check" litfinder-smoke-caddy
 
 # http.client sends Accept-Encoding: identity unless told otherwise, and Caddy compresses only
-# what the client accepts, so every request here asks like a browser. The agent's LLM endpoint
-# is unreachable, so the run ends with an error result after the SDK's retries (about 20 s).
+# what the client accepts, so every request here asks like a browser. The agent's LLM is the
+# stub, so a run of 2 steps ends with a success result (and no papers) after about 4 s.
 python3 - "$caddy_port" "$asset" <<'PY'
 import http.client
 import json
@@ -169,7 +214,8 @@ def check(ok, what):
 
 conn = http.client.HTTPConnection("127.0.0.1", port, timeout=150)
 start = time.monotonic()
-conn.request("POST", "/api/agent-search/stream", body=json.dumps({"query": "graph neural networks"}),
+conn.request("POST", "/api/agent-search/stream",
+             body=json.dumps({"query": "graph neural networks", "options": {"max_steps": 2}}),
              headers={**BROWSER, "Content-Type": "application/json"})
 response = conn.getresponse()
 content_type = response.getheader("Content-Type", "")
@@ -188,9 +234,9 @@ try:
             break
         line = line.decode("utf-8").rstrip("\n")
         if line.startswith("event: "):
-            name = line[len("event: "):]
-            arrived.setdefault(name, time.monotonic() - start)
-            print(f"  {arrived[name]:5.1f} s  event: {name}")
+            name, now = line[len("event: "):], time.monotonic() - start
+            arrived.setdefault(name, now)
+            print(f"  {now:5.1f} s  event: {name}")
         elif line.startswith(":"):
             print(f"  {time.monotonic() - start:5.1f} s  {line}")
         elif line.startswith("data: ") and name in ("result", "error"):
@@ -201,9 +247,9 @@ conn.close()
 
 check("run_started" in arrived and arrived["run_started"] <= 5,
       f"run_started arrived within 5 s (got {arrived.get('run_started')})")
-check(name == "result" and result is not None and result.get("status") == "error"
+check(name == "result" and result is not None and result.get("status") == "success"
       and arrived["result"] <= 120,
-      f"a result event with status error arrived within 120 s (got {name!r}, {result and result.get('status')!r})")
+      f"a result event with status success arrived within 120 s (got {name!r}, {result and result.get('status')!r})")
 check(arrived["result"] - arrived["run_started"] >= 1,
       f"result arrived {arrived['result'] - arrived['run_started']:.1f} s after run_started (at least 1 s)")
 
@@ -214,6 +260,50 @@ response.read()
 check(response.status == 200 and response.getheader("Content-Encoding") in ("zstd", "gzip"),
       f"{asset} is compressed (got {response.status}, Content-Encoding {response.getheader('Content-Encoding')!r})")
 PY
-docker rm -f litfinder-smoke litfinder-smoke-caddy >/dev/null
+
+# A client that disconnects while an LLM call runs: that call finishes, and no other starts.
+# This needs Caddy to close its connection to gunicorn, and the app to notice that before the
+# agent's next LLM call; a failed write alone would notice too late.
+python3 - "$caddy_port" <<'PY'
+import http.client
+import json
+import subprocess
+import sys
+import time
+
+port = int(sys.argv[1])
+QUERY = "smoke test: disconnect"
+
+
+def check(ok, what):
+    if not ok:
+        sys.exit(f"FAIL: {what}")
+    print(f"ok: {what}")
+
+
+def llm_calls():
+    logs = subprocess.run(["docker", "logs", "litfinder-smoke-llm"], capture_output=True, text=True,
+                          check=True).stdout
+    return sum(line.endswith(f"query={QUERY}") for line in logs.splitlines())
+
+
+conn = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+conn.request("POST", "/api/agent-search/stream", body=json.dumps({"query": QUERY, "options": {"max_steps": 10}}),
+             headers={"Content-Type": "application/json"})
+response = conn.getresponse()
+steps = 0
+while steps < 2:
+    line = response.readline()
+    if not line:
+        sys.exit("FAIL: the stream ended before the agent's second LLM call")
+    steps += line.startswith(b"event: step_started")
+time.sleep(0.5)  # Into the second LLM call, which takes 2 s
+response.close()
+conn.close()
+time.sleep(5)  # The call in flight ends, and a third would have started by now
+calls = llm_calls()
+check(calls == 2, f"no LLM call started after the client disconnected during the second one (got {calls} calls)")
+PY
+docker rm -f litfinder-smoke litfinder-smoke-caddy litfinder-smoke-llm >/dev/null
 
 echo "Smoke test passed"

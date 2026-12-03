@@ -219,7 +219,7 @@ Agent 的情况则不同：每一步检索都由它规划，模型能力的影�
 | `result` | 与 `POST /api/agent-search` 返回的响应体相同（成功或出错），另加 `response_time` 和 `run_id: null` |
 | `error` | 意外失败时为 `{"status": "error", "message": "The agent stopped unexpectedly. Please try again."}` |
 
-最后一个事件总是 `result` 或 `error`。同一步的工具调用并行执行，所以它们的 `tool_finished` 事件按完成顺序到达。超过 15 秒没有事件时，服务器发送一条 `: ping` 注释，让代理保持连接。客户端断开后，Agent 会在下一次 LLM 调用之前停止；发现断开最多可能要等两次 ping。同时最多运行 6 个 Agent 检索（无论是否流式）；超出时两个接口都返回 `503`，带 `code: "busy"` 和 `Retry-After: 30`。
+最后一个事件总是 `result` 或 `error`。同一步的工具调用并行执行，所以它们的 `tool_finished` 事件按完成顺序到达。超过 15 秒没有事件时，服务器发送一条 `: ping` 注释，让代理保持连接。客户端断开后，正在进行的 LLM 调用会完成，但不会再开始新的调用。服务器在每次 LLM 调用之前自己检查客户端连接：断开后的第一次写入通常仍会成功，只等写入失败会多开始一次调用。用每次调用耗时 3 秒的假 LLM 服务、在第三次调用期间断开的客户端实测：经 Caddy 和 gunicorn、Flask 开发服务器或 Vite 开发代理，这次运行都是 3 次 LLM 调用，断开后 0 次；只靠写入失败时，第三次调用一结束就会开始第四次。不提供连接的服务器（或自己处理 TLS 的 gunicorn）仍会在写入失败后停止 Agent，最多可能要等两次 ping。同时最多运行 6 个 Agent 检索（无论是否流式）；超出时两个接口都返回 `503`，带 `code: "busy"` 和 `Retry-After: 30`。
 
 下面是一次真实运行（有删节）。两次搜索在第 3.0 秒开始，分别在第 3.8 秒和第 4.0 秒完成（完成顺序与开始顺序相反），答案在第 11.3 秒到达：
 
@@ -340,7 +340,7 @@ pytest                      # 后端
 npm --prefix web test       # 前端（先运行 npm --prefix web ci）
 ```
 
-205 个后端测试离线运行，大约 1 秒完成，用假的 LLM、OpenAlex 和 reranker 客户端替代真实服务。测试不使用 `backend/.env` 里的 LLM 和 OpenAlex key，并把 LLM 指向本机一个没有服务监听的端口，因此不会花费 API 额度。247 个前端测试（Vitest 和 React Testing Library）在 jsdom 中运行，`fetch` 被替换成测试桩，大约 5 秒完成。覆盖范围：
+214 个后端测试离线运行，大约 1 秒完成，用假的 LLM、OpenAlex 和 reranker 客户端替代真实服务。测试不使用 `backend/.env` 里的 LLM 和 OpenAlex key，并把 LLM 指向本机一个没有服务监听的端口，因此不会花费 API 额度。247 个前端测试（Vitest 和 React Testing Library）在 jsdom 中运行，`fetch` 被替换成测试桩，大约 5 秒完成。覆盖范围：
 
 - 检索：语义搜索、关键词检索式融合、重复论文合并、过滤条件、重排、引用先验、引文扩展、各策略的默认配置、OpenAlex 额度用尽和请求超时、不暴露 API key 的 OpenAlex 请求错误
 - 评测指标
@@ -350,7 +350,7 @@ npm --prefix web test       # 前端（先运行 npm --prefix web ci）
 - Web 应用：格式化和引用导出、URL 参数、浏览器存储、API 客户端、读取 Agent 事件流（帧和字符被拆到不同数据块时）、搜索框（包括输入法输入）、滚动位置恢复、实时的 Agent 执行时间线，以及首页、结果页、论文页和收藏页
 - 工具 schema 和参数校验
 - Agent 循环：`tool_call_id` 对应关系、并行调用、编造的 ID、强制最后一步作答、API 出错
-- Agent 事件流：事件顺序、并行工具调用发出的事件、最终结果不变、无论哪里出错都以 `result` 或 `error` 事件结束、心跳、客户端断开后停止、同时运行的 Agent 检索数量上限
+- Agent 事件流：事件顺序、并行工具调用发出的事件、最终结果不变、无论哪里出错都以 `result` 或 `error` 事件结束、心跳、客户端断开后停止（无论写入是否已失败）、同时运行的 Agent 检索数量上限
 - Structured Outputs 的降级逻辑
 - MCP server（通过 SDK 的进程内客户端测试）
 - GitHub 工具：搜索条件、结果格式、参数校验、限流等 API 错误
@@ -414,7 +414,7 @@ Web 应用由 gunicorn 运行（`backend/wsgi.py`）。镜像设置了 `HF_HUB_O
 
 **在 AWS EC2 上公开部署。** [docs/deploy-ec2.zh-CN.md](docs/deploy-ec2.zh-CN.md) 介绍了一套每月约 17 美元的方案：一台 t4g.small 服务器运行 Docker Compose，前面由 Caddy 自动配置 HTTPS，并要求访问 `/mcp` 时携带 token。公开部署时，应用会对每个产生 API 费用的接口做用量限制（每个访客每小时、全站每天两级上限，超过时返回 HTTP 429 和 `Retry-After`），公开的链接不会刷爆你的账单。
 
-**CI/CD。** GitHub Actions workflow（`.github/workflows/ci.yml`）在每个 pull request 和每次推送到 `main` 时运行：跑后端测试；对前端做类型检查、lint、测试和构建；构建 Docker 镜像并检查镜像里的应用能提供前端页面和 API，以及 Agent 事件流经过生产环境的 Caddyfile 时不被压缩、逐个事件到达。三项在 `main` 上都通过后，它通过 SSH 把这个提交部署到服务器，再检查线上站点的健康检查接口。workflow 使用的 SSH 密钥只能执行 `deploy/ci-deploy.sh`，而这个脚本只部署 `main` 上的提交。自动部署默认关闭，需要先完成配置（[部署指南第 7 节](docs/deploy-ec2.zh-CN.md#7-自动部署cicd)）。
+**CI/CD。** GitHub Actions workflow（`.github/workflows/ci.yml`）在每个 pull request 和每次推送到 `main` 时运行：跑后端测试；对前端做类型检查、lint、测试和构建；构建 Docker 镜像并检查镜像里的应用能提供前端页面和 API，Agent 事件流经过生产环境的 Caddyfile 时不被压缩、逐个事件到达，以及客户端断开后 Agent 不再开始新的 LLM 调用。三项在 `main` 上都通过后，它通过 SSH 把这个提交部署到服务器，再检查线上站点的健康检查接口。workflow 使用的 SSH 密钥只能执行 `deploy/ci-deploy.sh`，而这个脚本只部署 `main` 上的提交。自动部署默认关闭，需要先完成配置（[部署指南第 7 节](docs/deploy-ec2.zh-CN.md#7-自动部署cicd)）。
 
 不用 Docker 的话，用 gunicorn 运行应用并只绑定本机回环地址（`gunicorn --chdir backend --threads 16 --timeout 180 --graceful-timeout 30 -b 127.0.0.1:5001 wsgi:app`），前面再放一个 Nginx。Flask 同时提供构建好的前端和 API，所以 Nginx 把所有路径都反向代理给它，并对 Agent 事件流（`/api/agent-search/stream`）关闭缓冲和 gzip；`config/nginx.conf` 是一份示例配置。前端通过同源路径 `/api` 调用接口，所以放在反向代理后面无需修改。
 

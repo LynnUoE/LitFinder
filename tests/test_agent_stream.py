@@ -3,6 +3,8 @@ POST /api/agent-search/stream: the agent's steps as Server-Sent Events, the shar
 agent searches, and cancellation when the client goes away.
 """
 import json
+import socket
+import ssl
 import threading
 import time
 
@@ -405,4 +407,128 @@ def test_a_client_that_goes_away_stops_the_agent(client, use_agent, slots):
 
     assert not worker.is_alive()
     assert len(llm.requests) == 1
+    assert all_free(slots)
+
+
+@pytest.fixture
+def socket_pair():
+    """(server end, client end) of a connected pair of sockets"""
+    server_end, client_end = socket.socketpair()
+    yield server_end, client_end
+    server_end.close()
+    client_end.close()
+
+
+def test_client_gone_tells_a_closed_connection_from_an_open_one(socket_pair):
+    server_end, client_end = socket_pair
+    assert not api_server.client_gone(server_end)
+
+    client_end.sendall(b"x")
+    assert not api_server.client_gone(server_end)  # The client sent more, so it is still there
+    assert server_end.recv(1) == b"x"  # Peeking left the byte in place
+
+    client_end.close()
+    assert api_server.client_gone(server_end)
+
+
+def test_client_gone_without_a_connection():
+    assert not api_server.client_gone(None)
+
+
+def test_client_gone_cannot_peek_at_tls(socket_pair):
+    server_end, client_end = socket_pair
+    tls = ssl.create_default_context().wrap_socket(server_end, server_hostname="litfinder.test",
+                                                   do_handshake_on_connect=False)
+    client_end.close()
+    try:
+        assert not api_server.client_gone(tls)  # A failed write still notices this one
+    finally:
+        tls.close()
+
+
+class UnpeekableSocket:
+    """A readable socket whose recv raises `error`"""
+
+    def __init__(self, sock, error):
+        self.sock, self.error = sock, error
+
+    def fileno(self):
+        return self.sock.fileno()
+
+    def recv(self, size, flags=0):
+        raise self.error
+
+
+@pytest.mark.parametrize("error, gone", [
+    (ValueError("non-zero flags not allowed in calls to recv()"), False),
+    (ConnectionResetError(), True),
+])
+def test_client_gone_when_peeking_fails(socket_pair, error, gone):
+    server_end, client_end = socket_pair
+    client_end.sendall(b"x")  # Readable, so client_gone peeks
+    assert api_server.client_gone(UnpeekableSocket(server_end, error)) is gone
+
+
+class TakenBytesSocket:
+    """A socket that polls as readable, but whose bytes another reader took before the peek"""
+
+    def __init__(self, readable, empty):
+        self.readable, self.empty = readable, empty
+
+    def fileno(self):
+        return self.readable.fileno()
+
+    def recv(self, size, flags=0):
+        return self.empty.recv(size, flags)
+
+
+def test_client_gone_does_not_block_when_the_bytes_are_gone(socket_pair):
+    readable, sender = socket_pair
+    sender.sendall(b"x")
+    empty, empty_peer = socket.socketpair()  # Blocking, as gunicorn's sockets are
+    answers = []
+    peek = threading.Thread(target=lambda: answers.append(
+        api_server.client_gone(TakenBytesSocket(readable, empty))), daemon=True)
+    try:
+        peek.start()
+        peek.join(timeout=2)
+        assert not peek.is_alive(), "client_gone blocked"
+        assert answers == [False]
+    finally:
+        empty_peer.close()  # Ends a blocked peek
+        peek.join(timeout=2)
+        empty.close()
+
+
+@pytest.mark.parametrize("key", ["gunicorn.socket", "werkzeug.socket"])
+def test_the_agent_stops_as_soon_as_the_connection_closes(client, use_agent, slots, socket_pair, key):
+    # No write has to fail first: the stream is not read while the agent works
+    server_end, client_end = socket_pair
+    llm = use_agent(GatedLLM(script()))
+    response = client.post(STREAM, json={"query": "gnn"}, buffered=False, environ_base={key: server_end})
+    chunks = iter(response.response)
+    assert next(chunks) == b": stream opened\n\n"
+    worker, = [t for t in threading.enumerate() if t.name == "agent-stream"]
+
+    client_end.close()  # The client goes away during the first LLM call
+    llm.gate.set()
+    worker.join(timeout=5)
+
+    assert not worker.is_alive()
+    assert len(llm.requests) == 1
+    assert all_free(slots)
+    events = parse_sse(b"".join(chunks).decode())
+    response.close()
+    assert [name for name, _ in events] == [
+        "run_started", "step_started", "llm_finished", "tool_started", "tool_finished", "result"]
+    assert events[-1][1]["status"] == "error" and events[-1][1]["message"] == "Cancelled"
+
+
+def test_an_open_connection_lets_the_run_finish(client, use_agent, slots, socket_pair):
+    server_end, _ = socket_pair
+    llm = use_agent(FakeLLM(script()))
+    body = client.post(STREAM, json={"query": "gnn"}, environ_base={"gunicorn.socket": server_end})
+
+    assert parse_sse(body.get_data(as_text=True))[-1][1]["status"] == "success"
+    assert len(llm.requests) == 2
     assert all_free(slots)

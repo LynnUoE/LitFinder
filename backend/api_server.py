@@ -5,6 +5,8 @@ import os
 import posixpath
 import json
 import queue
+import select
+import socket
 import threading
 from datetime import datetime
 from typing import Dict, List, Any, Optional, Tuple
@@ -222,6 +224,33 @@ def count_result(success: bool, elapsed: float) -> None:
         total = max(request_stats['total_requests'], 1)
         request_stats['average_response_time'] = (
             (request_stats['average_response_time'] * (total - 1) + elapsed) / total)
+
+
+def client_gone(sock: Any) -> bool:
+    """
+    Whether the client has closed the connection `sock`, checked without blocking: the socket
+    is readable and a peek finds the end of the stream, or the peer reset it.
+
+    Call it only once the request body has been read, so that bytes waiting on the socket mean
+    the client sent more (it is still there). No socket, or one that can't be peeked at (an
+    ssl.SSLSocket refuses MSG_PEEK), also counts as still there.
+    """
+    if sock is None:
+        return False
+    try:
+        if hasattr(select, 'poll'):  # poll(), unlike select(), takes any file descriptor number
+            poller = select.poll()
+            poller.register(sock, select.POLLIN)
+            readable = bool(poller.poll(0))
+        else:
+            readable = bool(select.select([sock], [], [], 0)[0])
+        # MSG_DONTWAIT keeps the peek from blocking on a blocking socket (gunicorn's are), should
+        # another reader take the bytes between the poll and the peek
+        return readable and sock.recv(1, socket.MSG_PEEK | getattr(socket, 'MSG_DONTWAIT', 0)) == b''
+    except (BlockingIOError, TimeoutError, ValueError, TypeError):
+        return False  # Nothing to read after all, or a socket that poll() or MSG_PEEK can't take
+    except OSError:
+        return True  # Reset by the peer, or the like
 
 
 def busy_response():
@@ -776,12 +805,23 @@ def agent_search_stream():
         return busy_response()
     events: queue.Queue = queue.Queue()
     stop = threading.Event()
+    # The client's connection, which gunicorn and the Werkzeug dev server put in the environ.
+    # get_json has read the whole body, so client_gone can tell a closed connection from more data.
+    connection = request.environ.get('gunicorn.socket', request.environ.get('werkzeug.socket'))
+
+    def should_stop() -> bool:
+        # The agent checks this before each LLM call, the only point where stopping saves money.
+        # It looks at the connection itself rather than waiting for a write to fail: the first
+        # write after a disconnect usually succeeds, so that alone lets one more LLM call start.
+        # Peeking from the agent's thread while the request thread writes is safe (the OS
+        # handles each direction of a socket separately).
+        return stop.is_set() or client_gone(connection)
 
     def work():
         # Runs on its own thread, outside the request context: it uses only what it captured
         try:
             result = agent.run(query, max_steps=max_steps, on_event=lambda name, data: events.put((name, data)),
-                               should_stop=stop.is_set)
+                               should_stop=should_stop)
             log_agent_result(query, result)
             result.pop('http_status', None)
             result['response_time'] = time.time() - start_time
@@ -825,8 +865,9 @@ def agent_search_stream():
                     return
                 yield f"event: {name}\ndata: {data}\n\n"
         finally:
-            # The run finished, or the client went away (the server closes the generator when
-            # a write fails): either way the agent stops before its next LLM call
+            # The run finished, or a write to the client failed (the server then closes the
+            # generator): either way the agent stops before its next LLM call. This is how a
+            # disconnect is noticed when should_stop can't check the connection (e.g. TLS).
             stop.set()
 
     return Response(stream(), mimetype='text/event-stream',
