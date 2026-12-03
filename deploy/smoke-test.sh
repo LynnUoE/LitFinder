@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Start a LitFinder image and check that it serves the app, that the agent's event stream
 # passes through the production Caddyfile event by event, that the agent stops when the
-# client disconnects, that the app migrates a PostgreSQL database when it starts, and that
-# sign-in with GitHub starts with state and PKCE (CI's docker job runs this).
+# client disconnects, that the app migrates a PostgreSQL database when it starts, that sign-in
+# with GitHub starts with state and PKCE, and that saved papers need a signed-in user (CI's docker
+# job runs this).
 #
 #   deploy/smoke-test.sh                  # test litfinder:ci
 #   deploy/smoke-test.sh litfinder        # or another image
@@ -410,6 +411,15 @@ check(status == 200 and me.get("accounts_enabled") is True and me.get("providers
       f"/api/me has sign-in on with GitHub, nobody signed in (got {status}, {me!r})")
 check(headers.get("Set-Cookie") is None and headers.get("Cache-Control") == "no-store",
       f"/api/me sets no cookie for a visitor and is never cached (got {headers.get('Cache-Control')!r})")
+
+status, headers, body = get("/api/saved")
+try:
+    error = json.loads(body)
+except ValueError:
+    error = None
+check(status == 401 and isinstance(error, dict) and error.get("code") == "unauthenticated"
+      and headers.get("Set-Cookie") is None,
+      f"/api/saved is a 401 unauthenticated for a visitor (got {status}, {error!r})")
 
 status, headers, body = get("/api/auth/github/login?next=/saved")
 location = headers.get("Location") or ""

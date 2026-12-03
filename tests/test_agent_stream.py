@@ -1,6 +1,6 @@
 """
 POST /api/agent-search/stream: the agent's steps as Server-Sent Events, the shared cap on running
-agent searches, and cancellation when the client goes away.
+agent searches, cancellation when the client goes away, and saving a signed-in user's answers.
 """
 import json
 import socket
@@ -11,12 +11,15 @@ import time
 import httpx2 as httpx
 import openai
 import pytest
+from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
 
 import api_server
 from agent import ResearchAgent
+from models import AgentRun, SearchHistory, User
 from usage_limits import HOUR, Limit, UsageLimiter
 
-from conftest import FakeLLM, FakeOpenAlex, answer, completion, make_work, tool_call
+from conftest import FakeLLM, FakeOpenAlex, answer, completion, make_work, sign_in, tool_call
 
 STREAM = "/api/agent-search/stream"
 SEARCH = {"query": "gnn drug discovery", "from_year": None, "to_year": None,
@@ -533,4 +536,120 @@ def test_an_open_connection_lets_the_run_finish(client, use_agent, slots, socket
 
     assert parse_sse(body.get_data(as_text=True))[-1][1]["status"] == "success"
     assert len(llm.requests) == 2
+    assert all_free(slots)
+
+
+# -- saving a signed-in user's answer ---------------------------------------------------------
+
+def rows(database, model):
+    with database.session() as session:
+        return session.scalars(select(model).order_by(model.id)).all()
+
+
+def run_stream(client, query="gnn for drug discovery"):
+    """POST the stream, read it to the end; returns (response, events)"""
+    response = client.post(STREAM, json={"query": query})
+    return response, parse_sse(response.get_data(as_text=True))
+
+
+def test_a_signed_in_users_answer_is_saved(client, accounts, database, use_agent, slots):
+    user_id = sign_in(client, database)
+    use_agent(FakeLLM(script()))
+    response, events = run_stream(client)
+    assert "Set-Cookie" not in response.headers
+
+    name, result = events[-1]
+    assert name == "result" and result["status"] == "success"
+    run_id = result["run_id"]
+    assert isinstance(run_id, int) and not isinstance(run_id, bool)
+    entry, = rows(database, SearchHistory)
+    assert (entry.user_id, entry.mode, entry.query, entry.filters, entry.result_count) == (
+        user_id, "agent", "gnn for drug discovery", {}, len(result["results"]))
+    run, = rows(database, AgentRun)
+    assert (run.id, run.search_id) == (run_id, entry.id)
+    assert (run.model, run.steps, run.llm_calls, run.prompt_tokens, run.completion_tokens, run.tool_calls) == (
+        "test-model", 2, 2, 200, 40, 1)
+    assert run.processing_time == result["metadata"]["processing_time"]
+    # The answer as it was streamed, response_time included, without the run_id
+    assert run.result == {key: value for key, value in result.items() if key != "run_id"}
+
+    # It reopens from the history without a new run
+    assert client.get("/api/history").get_json()["entries"][0]["agent_run_id"] == run_id
+    saved = client.get(f"/api/agent-runs/{run_id}").get_json()["run"]
+    assert saved["query"] == "gnn for drug discovery" and saved["result"] == result
+    assert all_free(slots)
+
+
+def test_an_anonymous_answer_is_not_saved(client, accounts, database, use_agent, slots):
+    use_agent(FakeLLM(script()))
+    _, events = run_stream(client)
+    name, result = events[-1]
+    assert name == "result" and result["status"] == "success" and result["run_id"] is None
+    assert rows(database, SearchHistory) == [] and rows(database, AgentRun) == []
+    assert all_free(slots)
+
+
+def test_a_failed_run_is_not_saved(client, accounts, database, use_agent, slots):
+    sign_in(client, database)
+    use_agent(FakeLLM([openai.APIConnectionError(request=httpx.Request("POST", "https://fake.test/v1/chat"))]))
+    _, events = run_stream(client)
+    name, result = events[-1]
+    assert name == "result" and result["status"] == "error" and result["run_id"] is None
+    assert rows(database, SearchHistory) == []
+    assert all_free(slots)
+
+
+def test_an_answer_whose_account_is_gone_is_still_delivered(client, accounts, database, use_agent, slots, caplog):
+    # The session still names the user (a stale cookie), but the account was deleted elsewhere
+    user_id = sign_in(client, database)
+    with database.session() as session:
+        session.delete(session.get(User, user_id))
+    use_agent(FakeLLM(script()))
+    _, events = run_stream(client)
+
+    name, result = events[-1]
+    assert name == "result" and result["status"] == "success" and result["run_id"] is None
+    assert [name for name, _ in events].count("error") == 0
+    assert rows(database, SearchHistory) == [] and rows(database, AgentRun) == []
+    assert "Could not save the agent run: IntegrityError" in caplog.text
+    assert all_free(slots)
+
+
+@pytest.mark.parametrize("failure", [OperationalError("INSERT", {}, Exception("connection refused")),
+                                     RuntimeError("bug")])
+def test_an_answer_that_cannot_be_saved_is_still_delivered(client, accounts, database, use_agent, slots,
+                                                            monkeypatch, caplog, failure):
+    sign_in(client, database)
+
+    def session():
+        raise failure
+
+    monkeypatch.setattr(database, "session", session)
+    use_agent(FakeLLM(script()))
+    response, events = run_stream(client)
+
+    assert response.status_code == 200
+    name, result = events[-1]
+    assert name == "result" and result["status"] == "success" and result["run_id"] is None
+    assert f"Could not save the agent run: {type(failure).__name__}" in caplog.text
+    assert all_free(slots)
+
+
+def test_the_worker_saves_after_the_request_has_ended(client, accounts, database, use_agent, slots):
+    # The run finishes (and is saved) after the view returned: the worker uses only what it was
+    # given, never the request's session
+    user_id = sign_in(client, database)
+    llm = use_agent(GatedLLM(script()))
+    response = client.post(STREAM, json={"query": "gnn"}, buffered=False)
+    chunks = iter(response.response)
+    assert next(chunks) == b": stream opened\n\n"
+    llm.gate.set()
+    events = parse_sse(b"".join(chunks).decode())
+    response.close()
+
+    run_id = events[-1][1]["run_id"]
+    assert isinstance(run_id, int)
+    run, = rows(database, AgentRun)
+    entry, = rows(database, SearchHistory)
+    assert (run.id, entry.user_id) == (run_id, user_id)
     assert all_free(slots)

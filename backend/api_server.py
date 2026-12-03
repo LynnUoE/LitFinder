@@ -19,6 +19,7 @@ from research_analyzer import create_analyzer
 from literature_searcher import create_literature_searcher, LiteratureSearcher
 from agent import ResearchAgent
 import auth
+import library
 from database import Database
 from health import DatabaseCheck, LLMKeyCheck, create_check_client
 from llm import DEFAULT_LLM_MODEL
@@ -128,7 +129,7 @@ app.config.update(SECRET_KEY=Config.SECRET_KEY, MAX_CONTENT_LENGTH=MAX_CONTENT_L
                   **auth.cookie_settings(Config.PUBLIC_URL))
 
 # Endpoint -> usage-limit bucket; endpoints not listed are free (static files, health check,
-# and the accounts endpoints, which spend no API credit)
+# and the accounts and library endpoints, which spend no API credit)
 LIMITED_ENDPOINTS = {
     'search_literature': 'search',
     'advanced_search': 'search',
@@ -155,7 +156,8 @@ llm_key_check: Optional[LLMKeyCheck] = LLMKeyCheck(
 db: Optional[Database] = Database(Config.DATABASE_URL) if Config.DATABASE_URL else None
 db_check: Optional[DatabaseCheck] = DatabaseCheck(db.ping, redact=db.redact) if db else None
 
-# Accounts: sign-in with GitHub or Google (/api/me, /api/auth/*); see auth.py
+# Accounts: sign-in with GitHub or Google (/api/me, /api/auth/*; see auth.py), and a signed-in
+# user's saved papers, collections, history and agent answers (see library.py)
 app.extensions["litfinder_accounts"] = auth.AccountsState(
     db=db,
     providers=build_providers(Config.GITHUB_OAUTH_CLIENT_ID, Config.GITHUB_OAUTH_CLIENT_SECRET,
@@ -163,6 +165,7 @@ app.extensions["litfinder_accounts"] = auth.AccountsState(
     public_url=Config.PUBLIC_URL,
     http=OAuthHTTP())
 app.register_blueprint(auth.bp)
+app.register_blueprint(library.bp)
 
 
 @app.before_request
@@ -530,6 +533,11 @@ def search_literature():
         
         # Add response time to result
         result['response_time'] = elapsed_time
+
+        # A signed-in user's search goes into their history. Best-effort: it never raises, and
+        # the response is the same either way.
+        if result['status'] == 'success':
+            library.record_search('search', query, options, len(result.get('results', [])))
         
         return result_response(result)
         
@@ -855,7 +863,8 @@ def agent_search_stream():
     Takes the same JSON as /api/agent-search. Before the stream starts, errors are JSON (400,
     429, 503 busy). The stream sends run_started, step_started, llm_finished, tool_started and
     tool_finished events as the agent works, and ends with a result event carrying the body
-    /api/agent-search would return (or an error event if the run failed unexpectedly).
+    /api/agent-search would return (or an error event if the run failed unexpectedly). For a
+    signed-in user a successful run is saved first, and the result's run_id is its id (else null).
     When the client goes away, the agent stops before its next LLM call.
     """
     start_time = time.time()
@@ -866,6 +875,10 @@ def agent_search_stream():
         return error
     try:
         agent = get_research_agent()  # Before taking a slot, so a failure here can't leak one
+        # The worker thread can't read the session, so it gets the signed-in user's id (from the
+        # signed cookie alone, without a query) and the database now
+        user_id = auth.session_user_id()
+        database = auth.accounts().db if user_id is not None else None
     except Exception:
         count_result(False, time.time() - start_time)
         raise  # The generic JSON 500
@@ -894,7 +907,12 @@ def agent_search_stream():
             log_agent_result(query, result)
             result.pop('http_status', None)
             result['response_time'] = time.time() - start_time
-            result['run_id'] = None
+            run_id = None
+            if result['status'] == 'success' and database is not None:
+                # Saved before the result event goes out, so the client can use its run_id at once.
+                # A failure is logged and gives run_id None: the answer is delivered either way.
+                run_id = library.record_agent_run(database, user_id, query, result)
+            result['run_id'] = run_id
             count_result(result['status'] == 'success', result['response_time'])
             events.put(('result', result))
         except Exception:

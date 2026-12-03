@@ -191,7 +191,55 @@ def test_account_routes_answer_other_methods_with_405(client):
     assert {"GET", "DELETE"} <= {method.strip() for method in response.headers["Allow"].split(",")}
 
 
-@pytest.mark.parametrize("path", ["/api/me", "/api/health_check", "/api/nope"])
+LIBRARY_ENDPOINTS = {
+    "library.list_saved", "library.list_saved_ids", "library.get_saved", "library.save_paper",
+    "library.unsave_paper", "library.clear_saved", "library.import_saved", "library.list_collections",
+    "library.create_collection", "library.get_collection", "library.rename_collection",
+    "library.delete_collection", "library.add_to_collection", "library.remove_from_collection",
+    "library.list_history", "library.delete_history_entry", "library.clear_history", "library.get_agent_run",
+}
+
+
+def test_library_endpoints_exist_and_spend_nothing():
+    assert LIBRARY_ENDPOINTS == {e for e in api_server.app.view_functions if e.startswith("library.")}
+    assert not LIBRARY_ENDPOINTS & set(api_server.LIMITED_ENDPOINTS)
+
+
+@pytest.mark.parametrize("method, path, endpoint, args", [
+    ("GET", "/api/saved", "library.list_saved", {}),
+    ("GET", "/api/saved/ids", "library.list_saved_ids", {}),
+    ("GET", "/api/saved/3", "library.get_saved", {"saved_id": 3}),
+    ("POST", "/api/saved", "library.save_paper", {}),
+    ("DELETE", "/api/saved/3", "library.unsave_paper", {"saved_id": 3}),
+    ("DELETE", "/api/saved", "library.clear_saved", {}),
+    ("POST", "/api/saved/import", "library.import_saved", {}),
+    ("GET", "/api/collections", "library.list_collections", {}),
+    ("POST", "/api/collections", "library.create_collection", {}),
+    ("GET", "/api/collections/4", "library.get_collection", {"collection_id": 4}),
+    ("PATCH", "/api/collections/4", "library.rename_collection", {"collection_id": 4}),
+    ("DELETE", "/api/collections/4", "library.delete_collection", {"collection_id": 4}),
+    ("PUT", "/api/collections/4/papers/3", "library.add_to_collection", {"collection_id": 4, "saved_id": 3}),
+    ("DELETE", "/api/collections/4/papers/3", "library.remove_from_collection", {"collection_id": 4, "saved_id": 3}),
+    ("GET", "/api/history", "library.list_history", {}),
+    ("DELETE", "/api/history/5", "library.delete_history_entry", {"entry_id": 5}),
+    ("DELETE", "/api/history", "library.clear_history", {}),
+    ("GET", "/api/agent-runs/6", "library.get_agent_run", {"run_id": 6}),
+    ("GET", "/api/saved/abc", "static_files", {"path": "api/saved/abc"}),  # Then a JSON 404
+])
+def test_library_routes(method, path, endpoint, args):
+    assert api_server.app.url_map.bind("x").match(path, method=method) == (endpoint, args)
+
+
+def test_library_routes_answer_other_methods_with_405(client):
+    response = client.put("/api/saved")
+    assert response.status_code == 405
+    assert {"GET", "POST", "DELETE"} <= {method.strip() for method in response.headers["Allow"].split(",")}
+    assert client.post("/api/saved/3").status_code == 405
+    assert client.get("/api/saved/import").status_code == 404  # A GET of a POST-only path
+    assert client.get("/api/saved/abc").get_json() == {"status": "error", "message": "Resource not found"}
+
+
+@pytest.mark.parametrize("path", ["/api/me", "/api/health_check", "/api/nope", "/api/saved"])
 def test_api_answers_are_never_cached(client, path):
     assert client.get(path).headers["Cache-Control"] == "no-store"
 
@@ -208,8 +256,9 @@ def test_pages_are_not_marked_no_store(client, static_dir):
     assert "no-store" not in client.get("/assets/app.js").headers["Cache-Control"]
 
 
-@pytest.mark.parametrize("path", ["/api/search", "/api/agent-search", "/api/agent-search/stream", "/api/auth/logout"])
-def test_bodies_over_2_mb_are_json_413s(client, path):
+@pytest.mark.parametrize("path", ["/api/search", "/api/agent-search", "/api/agent-search/stream", "/api/auth/logout",
+                                  "/api/saved", "/api/saved/import"])
+def test_bodies_over_2_mb_are_json_413s(client, searcher, path):
     body = '{"query": "' + "x" * (2 * 1024 * 1024) + '"}'
     response = client.post(path, data=body, content_type="application/json")
     assert response.status_code == 413
@@ -223,8 +272,8 @@ CHUNKED = {"headers": {"Transfer-Encoding": "chunked", "Content-Type": "applicat
 
 
 @pytest.mark.parametrize("path", ["/api/search", "/api/advanced-search", "/api/process-query", "/api/agent-search",
-                                  "/api/agent-search/stream", "/api/auth/logout"])
-def test_chunked_bodies_over_2_mb_are_json_413s(client, path):
+                                  "/api/agent-search/stream", "/api/auth/logout", "/api/saved/import"])
+def test_chunked_bodies_over_2_mb_are_json_413s(client, searcher, path):
     body = b'{"query": "' + b"x" * (3 * 1024 * 1024) + b'"}'
     response = client.post(path, input_stream=io.BytesIO(body), **CHUNKED)
     assert response.status_code == 413

@@ -1,6 +1,6 @@
 """
-Test doubles for the LLM, OpenAlex and the OAuth providers, so tests run offline and
-deterministically.
+Test doubles for the LLM, OpenAlex, the pipeline searcher and the OAuth providers, so tests run
+offline and deterministically.
 """
 import os
 # Tests never use the keys and account settings in backend/.env and can never reach a paid API:
@@ -16,6 +16,7 @@ os.environ.update(OPENAI_API_KEY="test-placeholder", LLM_BASE_URL="http://127.0.
 # (CI sets a PostgreSQL one). Read now, so a value in backend/.env never counts.
 TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "")
 
+import copy
 import json
 from types import SimpleNamespace
 from typing import Dict, List, Optional
@@ -158,6 +159,48 @@ class FakeLLM:
 @pytest.fixture
 def fake_openalex():
     return FakeOpenAlex()
+
+
+# -- fake pipeline searcher ----------------------------------------------------
+
+def search_result(count: int = 3) -> Dict:
+    """A successful LiteratureSearcher.search() result with `count` papers"""
+    papers = [{"id": f"https://openalex.org/W{n}", "title": f"Paper {n}", "authors": [f"Author {n}"],
+               "publication_date": "2021-01-01", "journal": "Journal of Tests", "abstract": "An abstract.",
+               "doi": f"https://doi.org/10.1000/{n}", "url": f"https://openalex.org/W{n}", "citations": 100 + n,
+               "open_access": True, "type": "article", "topic_matches": {"gnn": 0.9},
+               "relevance_score": round(1 - n / 10, 2), "analysis": None} for n in range(1, count + 1)]
+    return {"status": "success", "original_query": "gnn for drug discovery",
+            "structured_query": {"primary_topic": "graph neural networks"}, "results": papers,
+            "metadata": {"total_results": count, "returned_results": count, "from_year": None, "to_year": 2026,
+                         "recall": None, "processing_time": 0.5}}
+
+
+class FakeSearcher:
+    """
+    Stands in for LiteratureSearcher behind POST /api/search: search(**kwargs) records the call and
+    returns a fresh copy of `result` (by default a success with three papers), or raises it if it
+    is an exception.
+    """
+
+    def __init__(self, result=None):
+        self.result = result if result is not None else search_result()
+        self.calls: List[Dict] = []
+
+    def search(self, **kwargs) -> Dict:
+        self.calls.append(kwargs)
+        if isinstance(self.result, Exception):
+            raise self.result
+        return copy.deepcopy(self.result)
+
+
+@pytest.fixture
+def searcher(monkeypatch):
+    """POST /api/search answered by a FakeSearcher (never a real searcher, which would go online)"""
+    import api_server
+    fake = FakeSearcher()
+    monkeypatch.setattr(api_server, "literature_searcher", fake)
+    return fake
 
 
 @pytest.fixture
