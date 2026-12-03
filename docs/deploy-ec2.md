@@ -137,7 +137,7 @@ openssl rand -hex 32
 cp deploy/.env.example deploy/.env && nano deploy/.env && chmod 600 deploy/.env
 ```
 
-Build and start. The first build on the instance takes about 10-15 minutes:
+Build and start. The first build on the instance takes about 10-15 minutes for the Python image, plus a Node stage that builds the frontend:
 
 ```bash
 deploy/deploy.sh

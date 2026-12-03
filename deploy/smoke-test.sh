@@ -67,18 +67,33 @@ docker run -d --name litfinder-smoke --network "$network" --network-alias web \
     -p "127.0.0.1:$port:5001" "${app_env[@]}" "$image" >/dev/null
 wait_for "http://127.0.0.1:$port/api/health_check" litfinder-smoke
 
-python3 - "http://127.0.0.1:$port" <<'PY'
+# The frontend's script, as index.html names it (Vite puts a content hash in the name)
+asset=$(curl -sS --max-time 30 "http://127.0.0.1:$port/" | sed -n 's|.*src="\(/assets/[^"]*\.js\)".*|\1|p' | head -n 1)
+if [ -z "$asset" ]; then
+    echo "FAIL: / names no /assets/*.js script" >&2
+    exit 1
+fi
+
+python3 - "http://127.0.0.1:$port" "$asset" <<'PY'
 import json
 import sys
 import urllib.error
 import urllib.request
 
-base = sys.argv[1]
+base, asset = sys.argv[1], sys.argv[2]
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None  # Report the redirect itself
+
+
+opener = urllib.request.build_opener(NoRedirect)
 
 
 def get(path):
     try:
-        with urllib.request.urlopen(base + path, timeout=30) as response:
+        with opener.open(base + path, timeout=30) as response:
             return response.status, response.headers, response.read()
     except urllib.error.HTTPError as error:
         return error.code, error.headers, error.read()
@@ -94,6 +109,22 @@ status, headers, body = get("/api/health_check")
 health = json.loads(body)
 check(status == 200 and health["status"] == "healthy",
       f"/api/health_check is 200 and healthy (got {status}, {health.get('status')!r})")
+
+status, headers, body = get("/")
+check(status == 200 and b'id="root"' in body and headers.get("Content-Security-Policy"),
+      f"/ is the app's HTML shell with a Content-Security-Policy (got {status})")
+
+status, headers, body = get(asset)
+check(status == 200 and "immutable" in headers.get("Cache-Control", ""),
+      f"{asset} is 200 and immutable (got {status}, {headers.get('Cache-Control')!r})")
+
+status, headers, body = get("/results?q=x")
+check(status == 200 and headers.get_content_type() == "text/html" and b'id="root"' in body,
+      f"/results?q=x is the HTML shell (got {status}, {headers.get_content_type()})")
+
+status, headers, body = get("/result.html?q=x")
+check(status == 301 and headers.get("Location") == "/results?q=x",
+      f"/result.html?q=x is a 301 to /results?q=x (got {status}, {headers.get('Location')!r})")
 
 status, headers, body = get("/api/nope")
 check(status == 404 and headers.get_content_type() == "application/json"

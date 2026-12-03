@@ -137,7 +137,7 @@ openssl rand -hex 32
 cp deploy/.env.example deploy/.env && nano deploy/.env && chmod 600 deploy/.env
 ```
 
-构建并启动。第一次在服务器上构建大约需要 10–15 分钟：
+构建并启动。第一次在服务器上构建 Python 镜像大约需要 10–15 分钟，另外还有一个构建前端的 Node 阶段：
 
 ```bash
 deploy/deploy.sh

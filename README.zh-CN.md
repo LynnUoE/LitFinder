@@ -43,18 +43,19 @@ flowchart LR
 
 ## 快速开始
 
-需要 Python 3.12+、一个 OpenAI（或兼容 OpenAI 接口的服务）API key。最好再申请一个免费的 [OpenAlex API key](https://openalex.org)，可以避开 OpenAlex 对匿名请求的限流。
+需要 Python 3.12+、Node 22.13+、一个 OpenAI（或兼容 OpenAI 接口的服务）API key。最好再申请一个免费的 [OpenAlex API key](https://openalex.org)，可以避开 OpenAlex 对匿名请求的限流。
 
 ```bash
 git clone https://github.com/LynnUoE/LitFinder.git
 cd LitFinder
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
+npm --prefix web ci && npm --prefix web run build
 cp backend/.env.example backend/.env     # 然后填入你的 key
 python backend/api_server.py
 ```
 
-打开 http://localhost:5001 ，用自然语言描述你要找的内容；把搜索框从 **Search** 切换到 **Agent** 即可体验 Agent 检索。Flask 同时提供前端页面和 API，本地运行不需要其他服务器。
+打开 http://localhost:5001 ，用自然语言描述你要找的内容；把搜索框从 **Search** 切换到 **Agent** 即可体验 Agent 检索。Flask 同时提供构建好的前端（`web/dist`）和 API，本地运行不需要其他服务器。开发界面时，在 Flask 服务器之外再运行 `npm --prefix web run dev`，然后打开 http://localhost:5173 ：每次修改都会自动刷新，`/api` 请求会被代理到 Flask。
 
 ### 配置
 
@@ -77,6 +78,7 @@ python backend/api_server.py
 | `AGENT_RERANK` | `false` | 用 `RERANKER` 重排 Agent 的 `search_papers` 结果 |
 | `OPENALEX_API_KEY` | 无 | OpenAlex API key（建议设置） |
 | `RESEARCHER_EMAIL` | `research@example.com` | 发给 OpenAlex 的联系邮箱 |
+| `STATIC_FOLDER` | `../web/dist` | Flask 提供的前端构建目录，相对于 `backend/` |
 | `PORT` | `5001` | API 端口（macOS 的隔空播放接收器占用了 5000） |
 
 ## 检索与评测
@@ -278,15 +280,18 @@ claude mcp add litfinder -s user -- /absolute/path/to/.venv/bin/python /absolute
 
 ```bash
 pip install -r requirements-dev.txt
-pytest
+pytest                      # 后端
+npm --prefix web test       # 前端（先运行 npm --prefix web ci）
 ```
 
-131 个测试离线运行，不到 1 秒完成，用假的 LLM、OpenAlex 和 reranker 客户端替代真实服务。测试不使用 `backend/.env` 里的 LLM 和 OpenAlex key，并把 LLM 指向本机一个没有服务监听的端口，因此不会花费 API 额度。覆盖范围：
+153 个后端测试离线运行，不到 1 秒完成，用假的 LLM、OpenAlex 和 reranker 客户端替代真实服务。测试不使用 `backend/.env` 里的 LLM 和 OpenAlex key，并把 LLM 指向本机一个没有服务监听的端口，因此不会花费 API 额度。194 个前端测试（Vitest 和 React Testing Library）在 jsdom 中运行，`fetch` 被替换成测试桩，大约 4 秒完成。覆盖范围：
 
 - 检索：语义搜索、关键词检索式融合、重复论文合并、过滤条件、重排、引用先验、引文扩展、各策略的默认配置、OpenAlex 额度用尽和请求超时
 - 评测指标
 - 健康检查中的 API key 检查：缓存、key 被拒绝、无法判断的情况
 - API 路由：对不存在的 `/api` 路径发 GET 请求返回 JSON `404`，`405` 响应带 `Allow` 头，每个花费 API 额度的接口都有用量限制
+- 前端页面的提供：前端路由以及其他解析到 `index.html` 的地址都返回带 Content-Security-Policy 的 HTML 外壳，带哈希的静态资源长期缓存，缺失的文件返回 `404`，`.html` 页面地址以 `301` 重定向并保留查询参数
+- Web 应用：格式化和引用导出、URL 参数、浏览器存储、API 客户端、搜索框（包括输入法输入）、滚动位置恢复，以及首页、结果页、论文页和收藏页
 - 工具 schema 和参数校验
 - Agent 循环：`tool_call_id` 对应关系、并行调用、编造的 ID、强制最后一步作答、API 出错
 - Structured Outputs 的降级逻辑
@@ -311,11 +316,11 @@ backend/
 ├── openalex_client.py     # OpenAlex API 客户端
 ├── usage_limits.py        # 公开部署时的访客级和每日用量限制
 └── .env.example           # 配置模板
-frontend/                  # 静态 HTML/CSS/JS 界面
+web/                       # React + TypeScript 前端（Vite）
 eval/                      # 检索评测集：查询、标签、运行结果、评测结果
 docs/                      # 技术报告和 EC2 部署指南（中英文）
 tests/                     # 离线单元测试
-deploy/                    # 生产环境配置：Caddy、compose 覆盖配置、服务器脚本
+deploy/                    # 生产环境配置：Caddy、compose 覆盖配置、服务器脚本、镜像冒烟测试
 .github/workflows/ci.yml   # CI/CD：测试、镜像构建、部署到服务器
 config/nginx.conf          # 部署用的 Nginx 配置示例
 .mcp.json                  # 为 Claude Code 注册 MCP server
@@ -324,7 +329,7 @@ Dockerfile, docker-compose.yml
 
 ## Docker
 
-镜像里包含后端、前端和 reranker 模型，PyTorch 用的是 CPU 版。API key 在运行时从 `backend/.env` 读取，不会被打包进镜像。
+镜像在一个 Node 构建阶段里构建前端，再把它和后端、reranker 模型打包在一起，PyTorch 用的是 CPU 版。API key 在运行时从 `backend/.env` 读取，不会被打包进镜像。
 
 ```bash
 cp backend/.env.example backend/.env           # 然后填入你的 key
@@ -332,7 +337,7 @@ docker compose up --build                      # Web 应用：http://localhost:5
 docker compose --profile mcp up --build        # 同时启动 MCP server：http://localhost:8000/mcp
 ```
 
-Web 应用由 gunicorn 运行（`backend/wsgi.py`）。镜像设置了 `HF_HUB_OFFLINE=1`，启动时不会连接 Hugging Face；如果把 `RERANKER` 换成镜像里没有的模型，需要把它设为 `0`。端口只对本机开放，因为这个应用没有登录功能，而且会消耗你的 API 额度；可以用 `LITFINDER_PORT` 和 `LITFINDER_MCP_PORT` 修改主机端口。
+Web 应用由 gunicorn 运行（`backend/wsgi.py`）。镜像设置了 `HF_HUB_OFFLINE=1`，启动时不会连接 Hugging Face；如果把 `RERANKER` 换成镜像里没有的模型，需要把它设为 `0`。端口只对本机开放，因为这个应用会消耗你的 API 额度；可以用 `LITFINDER_PORT` 和 `LITFINDER_MCP_PORT` 修改主机端口。
 
 如果要把镜像当作 stdio 方式的 MCP server 使用（比如在 Claude Desktop 里），让宿主程序加上 `-i` 参数运行它：
 
@@ -352,9 +357,9 @@ Web 应用由 gunicorn 运行（`backend/wsgi.py`）。镜像设置了 `HF_HUB_O
 
 **在 AWS EC2 上公开部署。** [docs/deploy-ec2.zh-CN.md](docs/deploy-ec2.zh-CN.md) 介绍了一套每月约 17 美元的方案：一台 t4g.small 服务器运行 Docker Compose，前面由 Caddy 自动配置 HTTPS，并要求访问 `/mcp` 时携带 token。公开部署时，应用会对每个产生 API 费用的接口做用量限制（每个访客每小时、全站每天两级上限，超过时返回 HTTP 429 和 `Retry-After`），公开的链接不会刷爆你的账单。
 
-**CI/CD。** GitHub Actions workflow（`.github/workflows/ci.yml`）在每个 pull request 和每次推送到 `main` 时运行：跑测试，构建 Docker 镜像并检查应用能在镜像里启动。两项在 `main` 上都通过后，它通过 SSH 把这个提交部署到服务器，再检查线上站点的健康检查接口。workflow 使用的 SSH 密钥只能执行 `deploy/ci-deploy.sh`，而这个脚本只部署 `main` 上的提交。自动部署默认关闭，需要先完成配置（[部署指南第 7 节](docs/deploy-ec2.zh-CN.md#7-自动部署cicd)）。
+**CI/CD。** GitHub Actions workflow（`.github/workflows/ci.yml`）在每个 pull request 和每次推送到 `main` 时运行：跑后端测试；对前端做类型检查、lint、测试和构建；构建 Docker 镜像并检查镜像里的应用能提供前端页面和 API。三项在 `main` 上都通过后，它通过 SSH 把这个提交部署到服务器，再检查线上站点的健康检查接口。workflow 使用的 SSH 密钥只能执行 `deploy/ci-deploy.sh`，而这个脚本只部署 `main` 上的提交。自动部署默认关闭，需要先完成配置（[部署指南第 7 节](docs/deploy-ec2.zh-CN.md#7-自动部署cicd)）。
 
-不用 Docker 的话，可以用 Nginx 提供 `frontend/` 静态文件，并把 `/api/` 反向代理到 Flask。`config/nginx.conf` 是一份示例配置，需要把其中的 `root` 路径改成你的项目路径。前端通过同源路径 `/api` 调用接口，所以放在反向代理后面无需修改。
+不用 Docker 的话，用 gunicorn 运行应用并只绑定本机回环地址（`gunicorn --chdir backend --threads 8 --timeout 180 -b 127.0.0.1:5001 wsgi:app`），前面再放一个 Nginx。Flask 同时提供构建好的前端和 API，所以 Nginx 把所有路径都反向代理给它；`config/nginx.conf` 是一份示例配置。前端通过同源路径 `/api` 调用接口，所以放在反向代理后面无需修改。
 
 ## 已知局限和后续计划
 

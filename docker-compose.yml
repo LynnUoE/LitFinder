@@ -12,8 +12,10 @@ services:
       DEBUG: "false"
       HOST: 0.0.0.0
       PORT: "5001"
+      # The frontend built into the image; overrides an old STATIC_FOLDER=../frontend in backend/.env
+      STATIC_FOLDER: ../web/dist
     ports:
-      # Localhost only: the app has no login and spends your API credits
+      # Localhost only: the app spends your API credits
       - "127.0.0.1:${LITFINDER_PORT:-5001}:5001"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5001/api/health_check')"]

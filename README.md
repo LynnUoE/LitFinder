@@ -43,18 +43,19 @@ flowchart LR
 
 ## Quick Start
 
-Requires Python 3.12+, an OpenAI (or OpenAI-compatible) API key, and ideally a free [OpenAlex API key](https://openalex.org), which avoids OpenAlex's anonymous rate limit.
+Requires Python 3.12+, Node 22.13+, an OpenAI (or OpenAI-compatible) API key, and ideally a free [OpenAlex API key](https://openalex.org), which avoids OpenAlex's anonymous rate limit.
 
 ```bash
 git clone https://github.com/LynnUoE/LitFinder.git
 cd LitFinder
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
+npm --prefix web ci && npm --prefix web run build
 cp backend/.env.example backend/.env     # then fill in your keys
 python backend/api_server.py
 ```
 
-Open http://localhost:5001 and describe what you're looking for; switch the search box from **Search** to **Agent** to try agent search. Flask serves the frontend as well as the API, so no other server is needed locally.
+Open http://localhost:5001 and describe what you're looking for; switch the search box from **Search** to **Agent** to try agent search. Flask serves the built frontend (`web/dist`) as well as the API, so no other server is needed locally. For UI work, run `npm --prefix web run dev` next to the Flask server and open http://localhost:5173: it reloads on every change and proxies `/api` to Flask.
 
 ### Configuration
 
@@ -77,6 +78,7 @@ Set these in `backend/.env`:
 | `AGENT_RERANK` | `false` | Rerank the agent's `search_papers` results with `RERANKER` |
 | `OPENALEX_API_KEY` | none | OpenAlex API key (recommended) |
 | `RESEARCHER_EMAIL` | `research@example.com` | Contact email sent to OpenAlex |
+| `STATIC_FOLDER` | `../web/dist` | The frontend build that Flask serves, relative to `backend/` |
 | `PORT` | `5001` | API port (macOS AirPlay Receiver occupies 5000) |
 
 ## Retrieval and Evaluation
@@ -278,15 +280,18 @@ Errors return a JSON body with `status: "error"` and a `message`. LLM or OpenAle
 
 ```bash
 pip install -r requirements-dev.txt
-pytest
+pytest                      # backend
+npm --prefix web test       # frontend (after npm --prefix web ci)
 ```
 
-The 131 tests run offline in under a second. Fake LLM, OpenAlex and reranker clients stand in for the real services. The tests don't use the LLM or OpenAlex keys in `backend/.env`, and they point the LLM at a closed local port, so they never spend API credit. The tests cover:
+The 153 backend tests run offline in under a second. Fake LLM, OpenAlex and reranker clients stand in for the real services. The tests don't use the LLM or OpenAlex keys in `backend/.env`, and they point the LLM at a closed local port, so they never spend API credit. The 194 frontend tests (Vitest and React Testing Library) run in jsdom against a stubbed `fetch`, in about 4 seconds. The tests cover:
 
 - retrieval: semantic search, keyword query fusion, duplicate merging, filters, reranking, the citation prior, citation expansion, strategy defaults, OpenAlex budget errors and timeouts
 - the evaluation metrics
 - the health check's API key check: caching, rejected keys, inconclusive failures
 - the API routes: JSON `404` for GET requests to unknown `/api` paths, the `Allow` header on `405`, a usage limit on every endpoint that spends API credit
+- serving the frontend: the HTML shell with its Content-Security-Policy for client-side routes and any other URL that resolves to `index.html`, long-lived caching of hashed assets, `404` for missing files, `301` redirects from the `.html` page URLs that keep the query string
+- the web app: formatting and citation export, URL parameters, browser storage, the API client, the search form (including IME input), scroll restoration, and the home, results, paper and saved pages
 - tool schemas and argument validation
 - the agent loop: `tool_call_id` pairing, parallel calls, invented IDs, forced final step, API errors
 - the Structured Outputs fallback
@@ -311,10 +316,10 @@ backend/
 ├── openalex_client.py     # OpenAlex API client
 ├── usage_limits.py        # Per-client and daily limits for public deployments
 └── .env.example           # Configuration template
-frontend/                  # Static HTML/CSS/JS UI
+web/                       # React + TypeScript frontend (Vite)
 eval/                      # Retrieval benchmark: queries, labels, runs, results
 docs/                      # Technical report and EC2 deployment guide (EN/ZH)
-deploy/                    # Production setup: Caddy, compose overrides, server scripts
+deploy/                    # Production setup: Caddy, compose overrides, server scripts, image smoke test
 .github/workflows/ci.yml   # CI/CD: tests, image build, deployment to the server
 tests/                     # Offline unit tests
 config/nginx.conf          # Example Nginx config for deployment
@@ -324,7 +329,7 @@ Dockerfile, docker-compose.yml
 
 ## Docker
 
-The image bundles the backend, the frontend and the reranker model, with CPU-only PyTorch. Keys are read from `backend/.env` at runtime and are never copied into the image.
+The image builds the frontend in a Node stage and bundles it with the backend and the reranker model, with CPU-only PyTorch. Keys are read from `backend/.env` at runtime and are never copied into the image.
 
 ```bash
 cp backend/.env.example backend/.env           # then fill in your keys
@@ -332,7 +337,7 @@ docker compose up --build                      # web app at http://localhost:500
 docker compose --profile mcp up --build        # also the MCP server at http://localhost:8000/mcp
 ```
 
-The web app runs under gunicorn (`backend/wsgi.py`). The image sets `HF_HUB_OFFLINE=1`, so it starts without contacting Hugging Face; set it to `0` if you change `RERANKER` to a model that isn't in the image. Ports are published on localhost only, because the app has no login and spends your API credits; `LITFINDER_PORT` and `LITFINDER_MCP_PORT` change the host ports.
+The web app runs under gunicorn (`backend/wsgi.py`). The image sets `HF_HUB_OFFLINE=1`, so it starts without contacting Hugging Face; set it to `0` if you change `RERANKER` to a model that isn't in the image. Ports are published on localhost only, because the app spends your API credits; `LITFINDER_PORT` and `LITFINDER_MCP_PORT` change the host ports.
 
 To use the image as an MCP server over stdio, e.g. in Claude Desktop, have the host run it with `-i`:
 
@@ -352,9 +357,9 @@ To use the image as an MCP server over stdio, e.g. in Claude Desktop, have the h
 
 **Public server on AWS EC2.** [docs/deploy-ec2.md](docs/deploy-ec2.md) walks through a ~US$17/month setup: one t4g.small instance running the Docker Compose stack behind Caddy, which gets HTTPS certificates automatically and requires a token for `/mcp`. For a public deployment the app enforces usage limits on every endpoint that spends API credit (per client per hour and per day site-wide, HTTP 429 with `Retry-After` when exceeded), so a public link can't run up your bill.
 
-**CI/CD.** A GitHub Actions workflow (`.github/workflows/ci.yml`) runs on every pull request and push to `main`. It runs the tests, builds the Docker image and checks that the app starts in it. After both pass on `main`, it deploys that commit to the server over SSH and checks the live site's health endpoint. The workflow's SSH key can only run `deploy/ci-deploy.sh`, which deploys nothing but commits of `main`. Deployment is off until you set it up ([guide, section 7](docs/deploy-ec2.md#7-automatic-deployment-cicd)).
+**CI/CD.** A GitHub Actions workflow (`.github/workflows/ci.yml`) runs on every pull request and push to `main`. It runs the backend tests; typechecks, lints, tests and builds the frontend; and builds the Docker image and checks that the app in it serves the frontend and the API. After all three pass on `main`, it deploys that commit to the server over SSH and checks the live site's health endpoint. The workflow's SSH key can only run `deploy/ci-deploy.sh`, which deploys nothing but commits of `main`. Deployment is off until you set it up ([guide, section 7](docs/deploy-ec2.md#7-automatic-deployment-cicd)).
 
-Without Docker, Nginx can serve `frontend/` and proxy `/api/` to Flask. `config/nginx.conf` is an example; set its `root` paths to your checkout. The frontend calls the same-origin path `/api`, so it works unchanged behind the proxy.
+Without Docker, run the app under gunicorn bound to the loopback interface (`gunicorn --chdir backend --threads 8 --timeout 180 -b 127.0.0.1:5001 wsgi:app`) and put Nginx in front of it. Flask serves the built frontend as well as the API, so Nginx proxies every path to it; `config/nginx.conf` is an example. The frontend calls the same-origin path `/api`, so it works unchanged behind the proxy.
 
 ## Known Limitations and Roadmap
 

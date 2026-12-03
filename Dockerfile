@@ -1,3 +1,11 @@
+# Build the React frontend
+FROM node:22-slim AS web
+WORKDIR /web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY web/ ./
+RUN npm run build
+
 FROM python:3.12-slim
 
 ENV PYTHONUNBUFFERED=1 \
@@ -19,7 +27,10 @@ RUN python -c "from sentence_transformers import CrossEncoder; CrossEncoder('cro
 ENV HF_HUB_OFFLINE=1
 
 COPY backend/ backend/
-COPY frontend/ frontend/
+# Flask serves the built app from web/dist (STATIC_FOLDER's default, relative to backend/)
+COPY --from=web /web/dist web/dist
+# Fail the build, not the first page load, if the frontend build is missing
+RUN test -f web/dist/index.html
 
 RUN useradd --create-home litfinder && chown -R litfinder /opt/huggingface
 USER litfinder

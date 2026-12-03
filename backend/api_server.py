@@ -1,7 +1,8 @@
-from flask import Flask, request, jsonify, send_from_directory, abort
+from flask import Flask, Response, request, jsonify, send_from_directory, abort, redirect
 from flask_cors import CORS
 import logging
 import os
+import posixpath
 import json
 from datetime import datetime
 from typing import Dict, List, Any, Optional
@@ -56,9 +57,10 @@ class Config:
     AGENT_RERANK = os.getenv("AGENT_RERANK", "false").lower() == "true"
     RESEARCHER_EMAIL = os.getenv("RESEARCHER_EMAIL", "research@example.com")
     OPENALEX_API_KEY = os.getenv("OPENALEX_API_KEY")  # Optional
-    # Relative paths resolve against this file, so the server can start from any cwd
-    STATIC_FOLDER = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                 os.getenv("STATIC_FOLDER", "../frontend"))
+    # The built React app (npm --prefix web run build). Relative paths resolve against this
+    # file, so the server can start from any cwd
+    STATIC_FOLDER = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                  os.getenv("STATIC_FOLDER") or "../web/dist"))
     CACHE_DURATION = int(os.getenv("CACHE_DURATION", "24"))  # Hours
     DEBUG = os.getenv("DEBUG", "False").lower() == "true"
     HOST = os.getenv("HOST", "0.0.0.0")
@@ -87,12 +89,9 @@ class Config:
         """Validate required configuration"""
         if not cls.LLM_API_KEY:
             raise ValueError("OPENAI_API_KEY (or LLM_API_KEY) is required")
-        
-        if not os.path.isdir(cls.STATIC_FOLDER):
-            raise ValueError(f"Static folder does not exist: {cls.STATIC_FOLDER}")
 
-# Initialize Flask application
-app = Flask(__name__, static_folder=Config.STATIC_FOLDER)
+# Initialize Flask application. Our own routes serve the frontend, so there is no static route.
+app = Flask(__name__, static_folder=None)
 if Config.CORS_ORIGINS:
     CORS(app, origins=Config.CORS_ORIGINS)
 if Config.TRUST_PROXY:
@@ -198,22 +197,74 @@ request_stats = {
     'average_response_time': 0
 }
 
-# API Routes
+# Sent with the React app's HTML shell. Scripts come only from this origin; styles and fonts also
+# from the Font Awesome and Google Fonts CDNs; images also from GitHub's and Google's avatar hosts.
+CONTENT_SECURITY_POLICY = (
+    "default-src 'self'; script-src 'self'; "
+    "style-src 'self' https://cdnjs.cloudflare.com https://fonts.googleapis.com; "
+    "font-src 'self' https://cdnjs.cloudflare.com https://fonts.gstatic.com; "
+    "img-src 'self' data: https://avatars.githubusercontent.com https://*.googleusercontent.com; "
+    "connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+
+# The old multi-page app's URLs and the routes that replaced them
+LEGACY_PAGES = {'/index.html': '/', '/result.html': '/results',
+                '/publication.html': '/paper', '/saved.html': '/saved'}
+
+
+# Frontend routes
+@app.route('/index.html')
+@app.route('/result.html')
+@app.route('/publication.html')
+@app.route('/saved.html')
+def legacy_page():
+    """Redirect the multi-page app's URLs, so old links and bookmarks keep working"""
+    query = request.query_string.decode('utf-8', 'replace')
+    target = LEGACY_PAGES[request.path]
+    # The targets are fixed paths, so this can't redirect to another site
+    return redirect(f'{target}?{query}' if query else target, code=301)
+
 @app.route('/')
 def index():
-    """Serve the main index page"""
-    return send_from_directory(app.static_folder, 'index.html')
+    """Serve the React app's HTML shell"""
+    return spa_shell()
 
 @app.route('/<path:path>')
 def static_files(path):
-    """Serve static files"""
+    """Serve the built frontend's files, and the HTML shell for client-side routes"""
     if path == 'api' or path.startswith('api/'):
         abort(404)  # Unknown API paths (and GETs of POST-only ones) get JSON, never the page
+    # Vite puts a content hash in every file name under assets/, so they never change.
+    # send_from_directory resolves '.', '..' and a trailing slash, so judge the file it opens:
+    # /assets/../index.html is index.html, not a hashed asset
+    immutable = posixpath.normpath(path).startswith('assets/')
     try:
-        return send_from_directory(app.static_folder, path)
+        response = send_from_directory(Config.STATIC_FOLDER, path,
+                                       max_age=31536000 if immutable else None)
     except NotFound:
-        # If the file doesn't exist, return the index for client-side routing
-        return send_from_directory(app.static_folder, 'index.html')
+        if immutable or '.' in path.rsplit('/', 1)[-1]:
+            raise  # A missing file is a real 404
+        return spa_shell()  # A client-side route such as /results or /paper
+    if response.mimetype == 'text/html':
+        # index.html under another spelling, such as /index.html/: it gets the shell's headers,
+        # so no URL serves the app without its CSP
+        return with_shell_headers(response)
+    if immutable:
+        response.cache_control.immutable = True
+    return response
+
+def spa_shell():
+    """index.html, revalidated on every load so a new deploy's asset names are picked up"""
+    try:
+        response = send_from_directory(Config.STATIC_FOLDER, 'index.html')
+    except NotFound:
+        return Response("The frontend isn't built. Run: npm --prefix web ci && npm --prefix web run build "
+                        "(or use the dev server at http://localhost:5173).\n", status=503, mimetype='text/plain')
+    return with_shell_headers(response)
+
+def with_shell_headers(response):
+    response.cache_control.no_cache = True
+    response.headers['Content-Security-Policy'] = CONTENT_SECURITY_POLICY
+    return response
 
 @app.route('/api/health_check')
 def health_check():
@@ -750,7 +801,13 @@ def initialize_app():
     try:
         # Validate configuration
         Config.validate()
-        
+
+        # The API works without the frontend build, so only warn
+        if not os.path.isfile(os.path.join(Config.STATIC_FOLDER, 'index.html')):
+            logger.warning(f"No frontend build in {Config.STATIC_FOLDER}: run npm --prefix web ci && "
+                           "npm --prefix web run build, or use the Vite dev server (and remove an old "
+                           "STATIC_FOLDER=../frontend line from backend/.env)")
+
         # Initialize literature searcher (this will initialize all other components)
         searcher = get_literature_searcher()
 

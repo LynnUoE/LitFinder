@@ -25,10 +25,96 @@ def test_wrong_method_is_a_json_405_with_allow(client):
     assert response.get_json() == {"status": "error", "message": "Method not allowed"}
 
 
-def test_other_paths_fall_back_to_the_page(client):
-    response = client.get("/nope/xyz")
+@pytest.fixture
+def static_dir(tmp_path, monkeypatch):
+    """A stand-in frontend build: the HTML shell, one hashed asset and the favicon"""
+    (tmp_path / "index.html").write_text('<!DOCTYPE html><div id="root"></div>')
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "assets" / "app.js").write_text("console.log('app')")
+    (tmp_path / "favicon.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg"/>')
+    monkeypatch.setattr(api_server.Config, "STATIC_FOLDER", str(tmp_path))
+    return tmp_path
+
+
+def assert_is_shell(response):
     assert response.status_code == 200
     assert response.mimetype == "text/html"
+    assert b'id="root"' in response.data
+    assert "no-cache" in response.headers["Cache-Control"]
+    assert response.headers["Content-Security-Policy"] == api_server.CONTENT_SECURITY_POLICY
+
+
+def test_other_paths_fall_back_to_the_page(client, static_dir):
+    assert_is_shell(client.get("/nope/xyz"))
+
+
+@pytest.mark.parametrize("path", ["/", "/results?q=x", "/paper?id=https://doi.org/10.1/x", "/saved"])
+def test_client_side_routes_get_the_shell(client, static_dir, path):
+    assert_is_shell(client.get(path))
+
+
+@pytest.mark.parametrize("path", [
+    "/index.html/", "/./index.html", "/foo/../index.html", "/assets/../index.html", "/assets/..%2findex.html",
+])
+def test_other_spellings_of_index_html_keep_the_shell_headers(client, static_dir, path):
+    response = client.get(path)
+    assert_is_shell(response)
+    assert "immutable" not in response.headers["Cache-Control"]
+
+
+def test_csp_allows_only_this_origins_scripts():
+    directives = dict(d.strip().split(" ", 1) for d in api_server.CONTENT_SECURITY_POLICY.split(";"))
+    assert directives["script-src"] == "'self'"
+    assert directives["connect-src"] == "'self'"
+    assert directives["frame-ancestors"] == "'none'"
+
+
+@pytest.mark.parametrize("old, new", [
+    ("/index.html", "/"),
+    ("/result.html?q=graph%20neural%20networks&mode=agent", "/results?q=graph%20neural%20networks&mode=agent"),
+    ("/publication.html?id=https%3A%2F%2Fdoi.org%2F10.1%2Fx", "/paper?id=https%3A%2F%2Fdoi.org%2F10.1%2Fx"),
+    ("/saved.html", "/saved"),
+])
+def test_old_page_urls_redirect_and_keep_the_query(client, old, new):
+    response = client.get(old)
+    assert response.status_code == 301
+    assert response.headers["Location"] == new
+
+
+def test_hashed_assets_are_cached_for_good(client, static_dir):
+    response = client.get("/assets/app.js")
+    assert response.status_code == 200
+    assert response.data == b"console.log('app')"
+    assert "immutable" in response.headers["Cache-Control"]
+    assert "max-age=31536000" in response.headers["Cache-Control"]
+    assert "Content-Security-Policy" not in response.headers
+
+
+@pytest.mark.parametrize("path", ["/assets/x.js", "/assets/sub", "/nope.png", "/js/app.js"])
+def test_missing_files_are_404s_not_the_shell(client, static_dir, path):
+    response = client.get(path)
+    assert response.status_code == 404
+    assert b'id="root"' not in response.data
+
+
+def test_favicon_is_served(client, static_dir):
+    response = client.get("/favicon.svg")
+    assert response.status_code == 200
+    assert response.mimetype == "image/svg+xml"
+    assert "immutable" not in response.headers.get("Cache-Control", "")
+
+
+def test_a_missing_build_says_how_to_build_it(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(api_server.Config, "STATIC_FOLDER", str(tmp_path))
+    for path in ("/", "/results?q=x"):
+        response = client.get(path)
+        assert response.status_code == 503
+        assert response.mimetype == "text/plain"
+        assert "npm --prefix web run build" in response.get_data(as_text=True)
+
+
+def test_no_flask_static_route():
+    assert "static" not in api_server.app.view_functions
 
 
 def test_publication_ids_may_contain_slashes():
