@@ -247,6 +247,9 @@ def test_migrations_upgrade_and_downgrade(tmp_path):
         assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0001"
         # The migrations create what the models describe (CI runs `alembic check` on PostgreSQL too)
         assert compare_metadata(MigrationContext.configure(connection), Base.metadata) == []
+        # Alembic doesn't compare this one: SQLite must never reuse a deleted user's id
+        users_sql = connection.execute(text("SELECT sql FROM sqlite_master WHERE name = 'users'")).scalar()
+        assert "AUTOINCREMENT" in users_sql
     assert db.upgrade_schema() == "0001"  # Nothing left to apply
 
     config = AlembicConfig(os.path.join(BACKEND_DIR, "alembic.ini"))

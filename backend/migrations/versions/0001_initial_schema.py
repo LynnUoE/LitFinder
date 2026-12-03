@@ -41,7 +41,9 @@ def upgrade() -> None:
     created('last_login_at'),
     sa.CheckConstraint("provider IN ('github','google')", name=op.f('ck_users_provider')),
     sa.PrimaryKeyConstraint('id', name=op.f('pk_users')),
-    sa.UniqueConstraint('provider', 'provider_subject', name=op.f('uq_users_provider_provider_subject'))
+    sa.UniqueConstraint('provider', 'provider_subject', name=op.f('uq_users_provider_provider_subject')),
+    # SQLite: never give a deleted user's id (which a session cookie may still name) to a new user
+    sqlite_autoincrement=True,
     )
     op.create_table('collections',
     sa.Column('id', PK, nullable=False),

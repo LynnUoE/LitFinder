@@ -432,13 +432,13 @@ pytest                      # 后端
 npm --prefix web test       # 前端（先运行 npm --prefix web ci）
 ```
 
-604 个后端测试离线运行，大约 3 秒完成，用假的 LLM、OpenAlex、reranker、流水线检索器和 OAuth 客户端替代真实服务。测试不使用 `backend/.env` 里的 LLM 和 OpenAlex key，并把 LLM 指向本机一个没有服务监听的端口，因此不会花费 API 额度。365 个前端测试（Vitest 和 React Testing Library）在 jsdom 中运行，`fetch` 被替换成测试桩，大约 7 秒完成。覆盖范围：
+605 个后端测试离线运行，大约 3 秒完成，用假的 LLM、OpenAlex、reranker、流水线检索器和 OAuth 客户端替代真实服务。测试不使用 `backend/.env` 里的 LLM 和 OpenAlex key，并把 LLM 指向本机一个没有服务监听的端口，因此不会花费 API 额度。365 个前端测试（Vitest 和 React Testing Library）在 jsdom 中运行，`fetch` 被替换成测试桩，大约 7 秒完成。覆盖范围：
 
 - 检索：语义搜索、关键词检索式融合、重复论文合并、过滤条件、重排、引用先验、引文扩展、各策略的默认配置、OpenAlex 额度用尽和请求超时、不暴露 API key 的 OpenAlex 请求错误
 - 评测指标
 - 健康检查中的 API key 检查：缓存、key 被拒绝、无法判断的情况
 - 数据库：连接地址的处理（从不暴露密码）、每张表、级联删除、复合外键以及唯一约束和 CHECK 约束、迁移的升级和回退（以及迁移与模型一致）、启动时迁移、健康检查中的数据库检查
-- 登录：GitHub 和 Google 的 OAuth 流程（重定向参数、`state`、PKCE、回调的各种失败情况、回调不能重放、登录后只跳转到本站页面）、http 和 https 下会话 cookie 的名称和属性、CSRF token 和 `Origin` 检查、`/api/me`、退出登录（当时仍在进行的请求不会撤销它）、删除账号及其全部数据、头像和资料的清理、账号配置的检查，以及日志中从不出现授权码、token 或 secret
+- 登录：GitHub 和 Google 的 OAuth 流程（重定向参数、`state`、PKCE、回调的各种失败情况、回调不能重放、登录后只跳转到本站页面）、http 和 https 下会话 cookie 的名称和属性、CSRF token 和 `Origin` 检查、`/api/me`、退出登录（当时仍在进行的请求不会撤销它）、删除账号及其全部数据（它的 id 不会再分给以后的账号）、头像和资料的清理、账号配置的检查，以及日志中从不出现授权码、token 或 secret
 - 收藏与历史接口：每个接口的登录、CSRF 和 `Origin` 检查，每个用户只能看到自己的论文、收藏夹、历史和 Agent 结果，重复收藏，收藏副本的字段规则，2,000 篇论文和 100 个收藏夹的上限，导入的计数和 `saved_at`，收藏夹名称，收藏夹成员，历史分页，检索的记录（只记录登录用户、只保留允许的过滤条件、重复的流水线检索更新原记录，以及记录失败时检索结果不变），以及删除账号时一并删除这些数据
 - API 路由：对不存在的 `/api` 路径发 GET 请求返回 JSON `404`，`405` 响应带 `Allow` 头，请求体超过 2 MB 返回 JSON `413`，JSON API 响应带 `Cache-Control: no-store`，每个花费 API 额度的接口都有用量限制
 - 前端页面的提供：前端路由以及其他解析到 `index.html` 的地址都返回带 Content-Security-Policy 的 HTML 外壳，带哈希的静态资源长期缓存，缺失的文件返回 `404`，`.html` 页面地址以 `301` 重定向并保留查询参数

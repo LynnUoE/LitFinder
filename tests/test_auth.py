@@ -473,6 +473,22 @@ def test_deleting_the_account_deletes_everything_in_it(client, accounts, databas
     assert response.status_code == 401 and response.get_json()["code"] == "unauthenticated"
 
 
+def test_a_deleted_accounts_id_is_never_given_to_a_new_user(client, accounts, database):
+    user_id = sign_in(client, database)
+    # Another browser that is still signed in to the same account
+    elsewhere = api_server.app.test_client()
+    with elsewhere.session_transaction() as session:
+        session["uid"] = user_id
+        session["csrf"] = "csrf-test"
+    assert client.delete("/api/me", headers=CSRF).status_code == 200
+
+    newcomer = sign_in(api_server.app.test_client(), database, name="Grace", subject="2")
+    assert newcomer != user_id
+    # The old cookie names an account that is gone, not the newcomer's
+    assert elsewhere.get("/api/me").get_json()["user"] is None
+    assert elsewhere.get("/api/saved").status_code == 401
+
+
 # -- the session cookie ------------------------------------------------------------------
 
 def cookie_attributes(set_cookie):
