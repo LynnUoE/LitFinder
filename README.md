@@ -79,7 +79,34 @@ Set these in `backend/.env`:
 | `OPENALEX_API_KEY` | none | OpenAlex API key (recommended) |
 | `RESEARCHER_EMAIL` | `research@example.com` | Contact email sent to OpenAlex |
 | `STATIC_FOLDER` | `../web/dist` | The frontend build that Flask serves, relative to `backend/` |
+| `DATABASE_URL` | none | PostgreSQL URL, e.g. `postgresql://litfinder:litfinder@localhost:5432/litfinder`; optional ([Database](#database)). Docker Compose sets it |
 | `PORT` | `5001` | API port (macOS AirPlay Receiver occupies 5000) |
+
+### Database
+
+The database is optional: without `DATABASE_URL` the server stores nothing, and search works the same. With it, the app brings the database's schema up to date when it starts, and the health check checks that the database answers. Docker Compose runs PostgreSQL 17.
+
+- **Docker Compose** runs PostgreSQL as the `db` service, keeps its data in the `pgdata` volume and sets the app's `DATABASE_URL`. The password is `POSTGRES_PASSWORD` from the shell (or `--env-file`), `litfinder` if unset. Use letters and digits only, because it goes into the URL; it takes effect when the volume is first created. The database listens on localhost only, at `127.0.0.1:5432` (`LITFINDER_DB_PORT` changes the port); the production compose file doesn't publish it.
+- **With the dev server** (`python backend/api_server.py`), start only the database and set `DATABASE_URL` in `backend/.env`. Any other PostgreSQL server works too. `postgres://` and `postgresql://` URLs use the psycopg 3 driver.
+
+  ```bash
+  docker compose up -d db
+  # in backend/.env:
+  DATABASE_URL=postgresql://litfinder:litfinder@localhost:5432/litfinder
+  ```
+
+**Tables** (`backend/models.py`): `users` (one row per GitHub or Google identity), `saved_papers` (each with a copy of the paper's details), `collections` and `collection_papers`, `search_history`, and `agent_runs` (a successful agent answer, attached to its history entry). Every row belongs to a user and is deleted with them, and both foreign keys of `collection_papers` include the user, so a collection can only hold its owner's saved papers.
+
+**Migrations** (`backend/migrations/`, Alembic). The app applies new migrations when it starts, in one transaction under a PostgreSQL advisory lock, so processes that start together take turns; a migration that fails rolls back and stops the app from starting. To change the schema, edit `backend/models.py`, generate a revision against a database at the current revision, and review it: autogenerate doesn't detect CHECK constraints, so write those by hand, exactly as in the model.
+
+```bash
+export DATABASE_URL=postgresql://litfinder:litfinder@localhost:5432/litfinder
+alembic -c backend/alembic.ini upgrade head
+alembic -c backend/alembic.ini revision --autogenerate --rev-id 0002 -m "describe the change"
+alembic -c backend/alembic.ini upgrade head && alembic -c backend/alembic.ini check   # no differences left
+```
+
+**Health.** `GET /api/health_check` reports the database under `checks.db`: `{"status": "ok"}`, `{"status": "not_configured"}` without `DATABASE_URL`, or `{"status": "error", "message": "The database is unreachable"}`, which makes the endpoint answer `503` with `"status": "unhealthy"`. It asks the database at most every 10 seconds and gives up connecting after 2 seconds; the reason for an error goes to the server log only, and log lines never show the password. Queries from the app stop after 5 seconds (`statement_timeout`); migrations have no limit.
 
 ## Retrieval and Evaluation
 
@@ -328,7 +355,7 @@ Both call the same `tools.py` code.
 | `GET /api/publication/{id}` | Publication details and its most-cited references (OpenAlex ID or DOI) |
 | `GET /api/publication/{id}/analyze` | LLM reading notes for a publication, from its abstract |
 | `POST /api/process-query` | Structured query analysis without searching |
-| `GET /api/health_check` | Health, request stats and usage. Also checks that the LLM provider accepts the API key (free, at most every 5 minutes) and answers `503` with `"status": "unhealthy"` if it doesn't, e.g. when the key has expired |
+| `GET /api/health_check` | Health, request stats and usage. Also checks that the LLM provider accepts the API key (free, at most every 5 minutes) and, with `DATABASE_URL` set, that the database answers (`checks.db`, [Database](#database)); answers `503` with `"status": "unhealthy"` if either fails, e.g. when the key has expired |
 
 Errors return a JSON body with `status: "error"` and a `message`. LLM or OpenAlex failures return `502`, unknown publications and GET requests to unknown `/api/...` paths `404` (a POST, PUT or DELETE to an unknown path gets `405`), invalid input `400` or `422`, and a usage limit `429` with a `Retry-After` header, plus `retry_after` (seconds) and `code: "rate_limited"` in the body. When 6 agent searches are already running, the agent endpoints answer `503` with `code: "busy"`, `retry_after: 30` and `Retry-After: 30`.
 
@@ -340,11 +367,12 @@ pytest                      # backend
 npm --prefix web test       # frontend (after npm --prefix web ci)
 ```
 
-The 214 backend tests run offline in about a second. Fake LLM, OpenAlex and reranker clients stand in for the real services. The tests don't use the LLM or OpenAlex keys in `backend/.env`, and they point the LLM at a closed local port, so they never spend API credit. The 247 frontend tests (Vitest and React Testing Library) run in jsdom against a stubbed `fetch`, in about 5 seconds. The tests cover:
+The 260 backend tests run offline in under 2 seconds. Fake LLM, OpenAlex and reranker clients stand in for the real services. The tests don't use the LLM or OpenAlex keys in `backend/.env`, and they point the LLM at a closed local port, so they never spend API credit. The 247 frontend tests (Vitest and React Testing Library) run in jsdom against a stubbed `fetch`, in about 5 seconds. The tests cover:
 
 - retrieval: semantic search, keyword query fusion, duplicate merging, filters, reranking, the citation prior, citation expansion, strategy defaults, OpenAlex budget errors and timeouts, OpenAlex request errors that never show the API key
 - the evaluation metrics
 - the health check's API key check: caching, rejected keys, inconclusive failures
+- the database: URL handling (never quoting the password), every table, cascading deletes, the composite foreign keys and the unique and CHECK constraints, migrating up and down (and that the migrations match the models), migrating at startup, and the health check's database check
 - the API routes: JSON `404` for GET requests to unknown `/api` paths, the `Allow` header on `405`, a usage limit on every endpoint that spends API credit
 - serving the frontend: the HTML shell with its Content-Security-Policy for client-side routes and any other URL that resolves to `index.html`, long-lived caching of hashed assets, `404` for missing files, `301` redirects from the `.html` page URLs that keep the query string
 - the web app: formatting and citation export, URL parameters, browser storage, the API client, reading the agent's event stream (frames and characters split across chunks), the search form (including IME input), scroll restoration, the live agent timeline, and the home, results, paper and saved pages
@@ -354,6 +382,13 @@ The 214 backend tests run offline in about a second. Fake LLM, OpenAlex and rera
 - the Structured Outputs fallback
 - the MCP server, through the SDK's in-process client
 - the GitHub tools: search queries, result formatting, input validation, rate-limit and other API errors
+
+The database tests use a new SQLite file each. To run them on PostgreSQL, as CI does, create a database for them and set `TEST_DATABASE_URL`. The tests drop the app's tables, so they refuse a database whose name doesn't end with `_test`. With the Compose database ([Database](#database)):
+
+```bash
+docker compose exec db createdb -U litfinder litfinder_test
+TEST_DATABASE_URL=postgresql://litfinder:litfinder@localhost:5432/litfinder_test pytest
+```
 
 ## Project Structure
 
@@ -372,6 +407,10 @@ backend/
 ├── research_analyzer.py   # LLM analysis of publications
 ├── openalex_client.py     # OpenAlex API client
 ├── usage_limits.py        # Per-client and daily limits for public deployments
+├── database.py            # Database connection, transactions, migrations at startup
+├── models.py              # Database tables (SQLAlchemy)
+├── alembic.ini            # Alembic configuration
+├── migrations/            # Database migrations (Alembic)
 └── .env.example           # Configuration template
 web/                       # React + TypeScript frontend (Vite)
 eval/                      # Retrieval benchmark: queries, labels, runs, results
@@ -394,7 +433,9 @@ docker compose up --build                      # web app at http://localhost:500
 docker compose --profile mcp up --build        # also the MCP server at http://localhost:8000/mcp
 ```
 
-The web app runs under gunicorn (`backend/wsgi.py`). The image sets `HF_HUB_OFFLINE=1`, so it starts without contacting Hugging Face; set it to `0` if you change `RERANKER` to a model that isn't in the image. Ports are published on localhost only, because the app spends your API credits; `LITFINDER_PORT` and `LITFINDER_MCP_PORT` change the host ports.
+Compose also starts PostgreSQL (the `db` service, with its data in the `pgdata` volume), and the app applies its database migrations when it starts ([Database](#database)). To use a password other than `litfinder`, set `POSTGRES_PASSWORD` before the first start, using letters and digits only.
+
+The web app runs under gunicorn (`backend/wsgi.py`). If the app fails to start, for example because the database refuses its password, the container exits and Compose restarts it. The image sets `HF_HUB_OFFLINE=1`, so it starts without contacting Hugging Face; set it to `0` if you change `RERANKER` to a model that isn't in the image. Ports are published on localhost only, because the app spends your API credits; `LITFINDER_PORT`, `LITFINDER_MCP_PORT` and `LITFINDER_DB_PORT` (PostgreSQL, 5432) change the host ports.
 
 To use the image as an MCP server over stdio, e.g. in Claude Desktop, have the host run it with `-i`:
 
@@ -414,7 +455,7 @@ To use the image as an MCP server over stdio, e.g. in Claude Desktop, have the h
 
 **Public server on AWS EC2.** [docs/deploy-ec2.md](docs/deploy-ec2.md) walks through a ~US$17/month setup: one t4g.small instance running the Docker Compose stack behind Caddy, which gets HTTPS certificates automatically and requires a token for `/mcp`. For a public deployment the app enforces usage limits on every endpoint that spends API credit (per client per hour and per day site-wide, HTTP 429 with `Retry-After` when exceeded), so a public link can't run up your bill.
 
-**CI/CD.** A GitHub Actions workflow (`.github/workflows/ci.yml`) runs on every pull request and push to `main`. It runs the backend tests; typechecks, lints, tests and builds the frontend; and builds the Docker image and checks that the app in it serves the frontend and the API, that the agent's event stream passes through the production Caddyfile uncompressed, one event at a time, and that the agent starts no further LLM call after the client disconnects. After all three pass on `main`, it deploys that commit to the server over SSH and checks the live site's health endpoint. The workflow's SSH key can only run `deploy/ci-deploy.sh`, which deploys nothing but commits of `main`. Deployment is off until you set it up ([guide, section 7](docs/deploy-ec2.md#7-automatic-deployment-cicd)).
+**CI/CD.** A GitHub Actions workflow (`.github/workflows/ci.yml`) runs on every pull request and push to `main`. It checks the database migrations against the models and runs the backend tests on PostgreSQL; typechecks, lints, tests and builds the frontend; and builds the Docker image and checks that the app in it serves the frontend and the API, that the agent's event stream passes through the production Caddyfile uncompressed, one event at a time, that the agent starts no further LLM call after the client disconnects, and that the app migrates a PostgreSQL database when it starts. After all three pass on `main`, it deploys that commit to the server over SSH and checks the live site's health endpoint. The workflow's SSH key can only run `deploy/ci-deploy.sh`, which deploys nothing but commits of `main`. Deployment is off until you set it up ([guide, section 7](docs/deploy-ec2.md#7-automatic-deployment-cicd)).
 
 Without Docker, run the app under gunicorn bound to the loopback interface (`gunicorn --chdir backend --threads 16 --timeout 180 --graceful-timeout 30 -b 127.0.0.1:5001 wsgi:app`) and put Nginx in front of it. Flask serves the built frontend as well as the API, so Nginx proxies every path to it, with buffering and gzip turned off for the agent's event stream (`/api/agent-search/stream`); `config/nginx.conf` is an example. The frontend calls the same-origin path `/api`, so it works unchanged behind the proxy.
 
@@ -425,6 +466,7 @@ Without Docker, run the app under gunicorn bound to the loopback interface (`gun
 - **OpenAlex bills every search.** A pipeline search makes 2 requests (10 with `multi_query`); the free daily budget with an API key covers about 900 searches. Semantic search is also limited to 1 request per second. OpenAlex data has errors too: the LoRA paper is stored under the wrong title, and DDPM has another paper's abstract.
 - **Agent reasons are free text.** Paper IDs are grounded, but a reason can still contain small inaccuracies.
 - **Non-OpenAI providers.** The JSON-mode fallback is unit-tested but has not yet been run against a non-OpenAI provider.
+- **No accounts yet.** The database schema for sign-in, saved papers, collections, search history and agent answers is in place, but no endpoint uses it yet, so saved papers and recent searches stay in the browser.
 
 ## Troubleshooting
 
@@ -434,6 +476,7 @@ Without Docker, run the app under gunicorn bound to the loopback interface (`gun
 - **The first start is slow.** The server loads the reranker at startup, and the first time it downloads the model (about 90 MB) from Hugging Face.
 - **Search returns 502.** The `message` field contains the LLM or OpenAlex error. Common causes are an invalid key (`invalid_api_key`) and exhausted credits (`insufficient_quota`).
 - **A reasoning model (o-series, gpt-5) errors on `temperature`.** Use a model that accepts it, e.g. `gpt-4o` or `gpt-4.1`.
+- **The health check answers 503 with `checks.db.status: "error"`, or the app exits at startup with a database error.** The database at `DATABASE_URL` doesn't answer, or refuses the user or password; the server log has the reason. With Docker Compose, check `docker compose logs db`; a `POSTGRES_PASSWORD` changed after the `pgdata` volume was created doesn't change the database's password.
 
 ## Acknowledgments
 

@@ -79,7 +79,34 @@ python backend/api_server.py
 | `OPENALEX_API_KEY` | 无 | OpenAlex API key（建议设置） |
 | `RESEARCHER_EMAIL` | `research@example.com` | 发给 OpenAlex 的联系邮箱 |
 | `STATIC_FOLDER` | `../web/dist` | Flask 提供的前端构建目录，相对于 `backend/` |
+| `DATABASE_URL` | 无 | PostgreSQL 连接地址，例如 `postgresql://litfinder:litfinder@localhost:5432/litfinder`；可选（[数据库](#数据库)）。Docker Compose 会自动设置 |
 | `PORT` | `5001` | API 端口（macOS 的隔空播放接收器占用了 5000） |
+
+### 数据库
+
+数据库是可选的：不设置 `DATABASE_URL` 时服务器不保存任何数据，检索功能完全一样。设置后，应用启动时会把数据库的表结构更新到最新版本，健康检查也会检查数据库能否响应。Docker Compose 运行的是 PostgreSQL 17。
+
+- **Docker Compose** 以 `db` 服务运行 PostgreSQL，数据保存在 `pgdata` 卷中，并为应用设置好 `DATABASE_URL`。密码取自 shell（或 `--env-file`）中的 `POSTGRES_PASSWORD`，未设置时为 `litfinder`。密码只能用字母和数字，因为它会写进连接地址；它在第一次创建数据卷时生效。数据库只在本机监听，地址为 `127.0.0.1:5432`（可以用 `LITFINDER_DB_PORT` 修改端口）；生产环境的 compose 文件不发布这个端口。
+- **使用开发服务器时**（`python backend/api_server.py`），只启动数据库，再在 `backend/.env` 中设置 `DATABASE_URL`。也可以使用其他任何 PostgreSQL 服务器。`postgres://` 和 `postgresql://` 开头的地址使用 psycopg 3 驱动。
+
+  ```bash
+  docker compose up -d db
+  # 写入 backend/.env：
+  DATABASE_URL=postgresql://litfinder:litfinder@localhost:5432/litfinder
+  ```
+
+**数据表**（`backend/models.py`）：`users`（每个 GitHub 或 Google 身份一行）、`saved_papers`（每篇都带一份论文详情的副本）、`collections` 和 `collection_papers`、`search_history`，以及 `agent_runs`（一次成功的 Agent 检索结果，挂在对应的历史记录下）。每一行都属于某个用户，删除用户时一并删除；`collection_papers` 的两个外键都包含用户，所以收藏夹只能收录其主人收藏的论文。
+
+**迁移**（`backend/migrations/`，Alembic）。应用启动时执行尚未执行的迁移，全部放在一个事务里，并持有 PostgreSQL advisory lock，同时启动的多个进程会依次执行；迁移失败时回滚，应用不会启动。修改表结构时，先改 `backend/models.py`，再对一个处于当前版本的数据库生成新的迁移并检查：autogenerate 检测不到 CHECK 约束，需要照着模型里的写法手动补上。
+
+```bash
+export DATABASE_URL=postgresql://litfinder:litfinder@localhost:5432/litfinder
+alembic -c backend/alembic.ini upgrade head
+alembic -c backend/alembic.ini revision --autogenerate --rev-id 0002 -m "describe the change"
+alembic -c backend/alembic.ini upgrade head && alembic -c backend/alembic.ini check   # 不再有差异
+```
+
+**健康检查。** `GET /api/health_check` 在 `checks.db` 中报告数据库状态：`{"status": "ok"}`；未设置 `DATABASE_URL` 时为 `{"status": "not_configured"}`；连不上时为 `{"status": "error", "message": "The database is unreachable"}`，此时接口返回 `503` 和 `"status": "unhealthy"`。它最多每 10 秒查询一次数据库，连接 2 秒无响应即放弃；出错原因只写入服务器日志，日志中不会出现密码。应用发出的查询超过 5 秒会被终止（`statement_timeout`），迁移不受此限制。
 
 ## 检索与评测
 
@@ -328,7 +355,7 @@ claude mcp add litfinder -s user -- /absolute/path/to/.venv/bin/python /absolute
 | `GET /api/publication/{id}` | 论文详情和它被引最多的参考文献（OpenAlex ID 或 DOI） |
 | `GET /api/publication/{id}/analyze` | 根据摘要，用 LLM 生成一篇论文的阅读笔记 |
 | `POST /api/process-query` | 只做结构化查询分析，不检索 |
-| `GET /api/health_check` | 健康状态、请求统计和用量。同时检查 LLM 服务商是否接受 API key（不产生费用，最多每 5 分钟一次）；不接受时（例如 key 过期）返回 `503` 和 `"status": "unhealthy"` |
+| `GET /api/health_check` | 健康状态、请求统计和用量。同时检查 LLM 服务商是否接受 API key（不产生费用，最多每 5 分钟一次），设置了 `DATABASE_URL` 时还检查数据库能否响应（`checks.db`，[数据库](#数据库)）；任一项失败（例如 key 过期）时返回 `503` 和 `"status": "unhealthy"` |
 
 出错时返回的 JSON 包含 `status: "error"` 和 `message`。LLM 或 OpenAlex 出错返回 `502`，找不到论文或对不存在的 `/api/...` 路径发 GET 请求返回 `404`（对不存在的路径发 POST、PUT 或 DELETE 请求返回 `405`），输入不合法返回 `400` 或 `422`，超出用量限制返回 `429`，带 `Retry-After` 响应头，响应体里有 `code: "rate_limited"` 和 `retry_after`（秒）。已有 6 个 Agent 检索在运行时，Agent 接口返回 `503`，带 `code: "busy"`、`retry_after: 30` 和 `Retry-After: 30`。
 
@@ -340,11 +367,12 @@ pytest                      # 后端
 npm --prefix web test       # 前端（先运行 npm --prefix web ci）
 ```
 
-214 个后端测试离线运行，大约 1 秒完成，用假的 LLM、OpenAlex 和 reranker 客户端替代真实服务。测试不使用 `backend/.env` 里的 LLM 和 OpenAlex key，并把 LLM 指向本机一个没有服务监听的端口，因此不会花费 API 额度。247 个前端测试（Vitest 和 React Testing Library）在 jsdom 中运行，`fetch` 被替换成测试桩，大约 5 秒完成。覆盖范围：
+260 个后端测试离线运行，不到 2 秒即可完成，用假的 LLM、OpenAlex 和 reranker 客户端替代真实服务。测试不使用 `backend/.env` 里的 LLM 和 OpenAlex key，并把 LLM 指向本机一个没有服务监听的端口，因此不会花费 API 额度。247 个前端测试（Vitest 和 React Testing Library）在 jsdom 中运行，`fetch` 被替换成测试桩，大约 5 秒完成。覆盖范围：
 
 - 检索：语义搜索、关键词检索式融合、重复论文合并、过滤条件、重排、引用先验、引文扩展、各策略的默认配置、OpenAlex 额度用尽和请求超时、不暴露 API key 的 OpenAlex 请求错误
 - 评测指标
 - 健康检查中的 API key 检查：缓存、key 被拒绝、无法判断的情况
+- 数据库：连接地址的处理（从不暴露密码）、每张表、级联删除、复合外键以及唯一约束和 CHECK 约束、迁移的升级和回退（以及迁移与模型一致）、启动时迁移、健康检查中的数据库检查
 - API 路由：对不存在的 `/api` 路径发 GET 请求返回 JSON `404`，`405` 响应带 `Allow` 头，每个花费 API 额度的接口都有用量限制
 - 前端页面的提供：前端路由以及其他解析到 `index.html` 的地址都返回带 Content-Security-Policy 的 HTML 外壳，带哈希的静态资源长期缓存，缺失的文件返回 `404`，`.html` 页面地址以 `301` 重定向并保留查询参数
 - Web 应用：格式化和引用导出、URL 参数、浏览器存储、API 客户端、读取 Agent 事件流（帧和字符被拆到不同数据块时）、搜索框（包括输入法输入）、滚动位置恢复、实时的 Agent 执行时间线，以及首页、结果页、论文页和收藏页
@@ -354,6 +382,13 @@ npm --prefix web test       # 前端（先运行 npm --prefix web ci）
 - Structured Outputs 的降级逻辑
 - MCP server（通过 SDK 的进程内客户端测试）
 - GitHub 工具：搜索条件、结果格式、参数校验、限流等 API 错误
+
+每个数据库测试都使用一个新的 SQLite 文件。要像 CI 那样在 PostgreSQL 上运行，先为测试创建一个数据库，再设置 `TEST_DATABASE_URL`。测试会删除应用的数据表，所以数据库名不以 `_test` 结尾时测试会拒绝运行。使用 Compose 的数据库（[数据库](#数据库)）时：
+
+```bash
+docker compose exec db createdb -U litfinder litfinder_test
+TEST_DATABASE_URL=postgresql://litfinder:litfinder@localhost:5432/litfinder_test pytest
+```
 
 ## 项目结构
 
@@ -372,6 +407,10 @@ backend/
 ├── research_analyzer.py   # 用 LLM 分析论文
 ├── openalex_client.py     # OpenAlex API 客户端
 ├── usage_limits.py        # 公开部署时的访客级和每日用量限制
+├── database.py            # 数据库连接、事务、启动时迁移
+├── models.py              # 数据表（SQLAlchemy）
+├── alembic.ini            # Alembic 配置
+├── migrations/            # 数据库迁移（Alembic）
 └── .env.example           # 配置模板
 web/                       # React + TypeScript 前端（Vite）
 eval/                      # 检索评测集：查询、标签、运行结果、评测结果
@@ -394,7 +433,9 @@ docker compose up --build                      # Web 应用：http://localhost:5
 docker compose --profile mcp up --build        # 同时启动 MCP server：http://localhost:8000/mcp
 ```
 
-Web 应用由 gunicorn 运行（`backend/wsgi.py`）。镜像设置了 `HF_HUB_OFFLINE=1`，启动时不会连接 Hugging Face；如果把 `RERANKER` 换成镜像里没有的模型，需要把它设为 `0`。端口只对本机开放，因为这个应用会消耗你的 API 额度；可以用 `LITFINDER_PORT` 和 `LITFINDER_MCP_PORT` 修改主机端口。
+Compose 还会启动 PostgreSQL（`db` 服务，数据保存在 `pgdata` 卷中），应用启动时会执行数据库迁移（[数据库](#数据库)）。如果不想使用默认密码 `litfinder`，在第一次启动前设置 `POSTGRES_PASSWORD`，只用字母和数字。
+
+Web 应用由 gunicorn 运行（`backend/wsgi.py`）。应用启动失败时（例如数据库拒绝了它的密码），容器会退出，再由 Compose 重新启动。镜像设置了 `HF_HUB_OFFLINE=1`，启动时不会连接 Hugging Face；如果把 `RERANKER` 换成镜像里没有的模型，需要把它设为 `0`。端口只对本机开放，因为这个应用会消耗你的 API 额度；可以用 `LITFINDER_PORT`、`LITFINDER_MCP_PORT` 和 `LITFINDER_DB_PORT`（PostgreSQL，5432）修改主机端口。
 
 如果要把镜像当作 stdio 方式的 MCP server 使用（比如在 Claude Desktop 里），让宿主程序加上 `-i` 参数运行它：
 
@@ -414,7 +455,7 @@ Web 应用由 gunicorn 运行（`backend/wsgi.py`）。镜像设置了 `HF_HUB_O
 
 **在 AWS EC2 上公开部署。** [docs/deploy-ec2.zh-CN.md](docs/deploy-ec2.zh-CN.md) 介绍了一套每月约 17 美元的方案：一台 t4g.small 服务器运行 Docker Compose，前面由 Caddy 自动配置 HTTPS，并要求访问 `/mcp` 时携带 token。公开部署时，应用会对每个产生 API 费用的接口做用量限制（每个访客每小时、全站每天两级上限，超过时返回 HTTP 429 和 `Retry-After`），公开的链接不会刷爆你的账单。
 
-**CI/CD。** GitHub Actions workflow（`.github/workflows/ci.yml`）在每个 pull request 和每次推送到 `main` 时运行：跑后端测试；对前端做类型检查、lint、测试和构建；构建 Docker 镜像并检查镜像里的应用能提供前端页面和 API，Agent 事件流经过生产环境的 Caddyfile 时不被压缩、逐个事件到达，以及客户端断开后 Agent 不再开始新的 LLM 调用。三项在 `main` 上都通过后，它通过 SSH 把这个提交部署到服务器，再检查线上站点的健康检查接口。workflow 使用的 SSH 密钥只能执行 `deploy/ci-deploy.sh`，而这个脚本只部署 `main` 上的提交。自动部署默认关闭，需要先完成配置（[部署指南第 7 节](docs/deploy-ec2.zh-CN.md#7-自动部署cicd)）。
+**CI/CD。** GitHub Actions workflow（`.github/workflows/ci.yml`）在每个 pull request 和每次推送到 `main` 时运行：检查数据库迁移与模型是否一致，并在 PostgreSQL 上跑后端测试；对前端做类型检查、lint、测试和构建；构建 Docker 镜像并检查镜像里的应用能提供前端页面和 API，Agent 事件流经过生产环境的 Caddyfile 时不被压缩、逐个事件到达，客户端断开后 Agent 不再开始新的 LLM 调用，以及应用启动时会迁移 PostgreSQL 数据库。三项在 `main` 上都通过后，它通过 SSH 把这个提交部署到服务器，再检查线上站点的健康检查接口。workflow 使用的 SSH 密钥只能执行 `deploy/ci-deploy.sh`，而这个脚本只部署 `main` 上的提交。自动部署默认关闭，需要先完成配置（[部署指南第 7 节](docs/deploy-ec2.zh-CN.md#7-自动部署cicd)）。
 
 不用 Docker 的话，用 gunicorn 运行应用并只绑定本机回环地址（`gunicorn --chdir backend --threads 16 --timeout 180 --graceful-timeout 30 -b 127.0.0.1:5001 wsgi:app`），前面再放一个 Nginx。Flask 同时提供构建好的前端和 API，所以 Nginx 把所有路径都反向代理给它，并对 Agent 事件流（`/api/agent-search/stream`）关闭缓冲和 gzip；`config/nginx.conf` 是一份示例配置。前端通过同源路径 `/api` 调用接口，所以放在反向代理后面无需修改。
 
@@ -425,6 +466,7 @@ Web 应用由 gunicorn 运行（`backend/wsgi.py`）。镜像设置了 `HF_HUB_O
 - **OpenAlex 每次检索都要计费。** 一次流水线检索发 2 个请求（`multi_query` 为 10 个），有 API key 时每天的免费额度约可支持 900 次检索。语义搜索还限制每秒 1 次请求。OpenAlex 的数据本身也有错误：LoRA 论文的标题登记错了，DDPM 的摘要是另一篇论文的。
 - **Agent 的推荐理由是自由文本。** 论文 ID 经过 grounding 校验，但推荐理由中仍可能有小错误。
 - **非 OpenAI 服务商。** 降级到 JSON mode 的逻辑有单元测试覆盖，但还没有在非 OpenAI 的服务商上实际运行过。
+- **还没有账号功能。** 登录、收藏论文、收藏夹、检索历史和 Agent 结果所用的数据库表结构已经就绪，但还没有接口使用它们，所以收藏的论文和最近的检索仍保存在浏览器中。
 
 ## 常见问题
 
@@ -434,6 +476,7 @@ Web 应用由 gunicorn 运行（`backend/wsgi.py`）。镜像设置了 `HF_HUB_O
 - **第一次启动很慢。** 服务器启动时会加载 reranker 模型，第一次启动需要从 Hugging Face 下载模型（约 90 MB）。
 - **检索返回 502。** `message` 字段里是 LLM 或 OpenAlex 的错误信息，常见原因是 key 无效（`invalid_api_key`）或额度用完（`insufficient_quota`）。
 - **推理模型（o 系列、gpt-5）报 `temperature` 参数错误。** 换成支持该参数的模型，例如 `gpt-4o` 或 `gpt-4.1`。
+- **健康检查返回 503 且 `checks.db.status` 为 `"error"`，或应用启动时因数据库错误退出。** `DATABASE_URL` 指向的数据库没有响应，或拒绝了用户名或密码；原因见服务器日志。使用 Docker Compose 时查看 `docker compose logs db`；`pgdata` 卷创建之后再修改 `POSTGRES_PASSWORD`，并不会改变数据库的密码。
 
 ## 致谢
 

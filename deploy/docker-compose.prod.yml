@@ -4,6 +4,7 @@
 #     --profile mcp up -d --build
 #
 # Caddy terminates HTTPS on ports 80/443; the app and the MCP server are reachable only through it.
+# PostgreSQL is reachable only from the other containers, and its password comes from deploy/.env.
 
 x-logging: &logging
   driver: json-file
@@ -12,6 +13,12 @@ x-logging: &logging
     max-file: "3"
 
 services:
+  db:
+    ports: !reset []  # Never published: Docker-published ports bypass the firewall
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in deploy/.env}
+    logging: *logging
+
   web:
     ports: !reset []
     environment:

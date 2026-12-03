@@ -26,6 +26,8 @@ RUN python -c "from sentence_transformers import CrossEncoder; CrossEncoder('cro
 # Set HF_HUB_OFFLINE=0 when switching RERANKER to a model that isn't baked in.
 ENV HF_HUB_OFFLINE=1
 
+# The backend, with its database migrations (alembic.ini and migrations/), which the app
+# applies when it starts
 COPY backend/ backend/
 # Flask serves the built app from web/dist (STATIC_FOLDER's default, relative to backend/)
 COPY --from=web /web/dist web/dist

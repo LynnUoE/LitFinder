@@ -147,3 +147,9 @@ def test_tests_cannot_reach_a_paid_llm():
     assert api_server.Config.LLM_HEALTH_CHECK is False
     assert api_server.llm_key_check is None
     assert api_server.Config.RERANKER == "none"
+
+
+def test_tests_never_use_the_configured_database():
+    # A DATABASE_URL in backend/.env never reaches the app in tests; the database tests use their own
+    assert api_server.Config.DATABASE_URL is None
+    assert api_server.db is None and api_server.db_check is None

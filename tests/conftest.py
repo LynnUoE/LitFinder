@@ -11,13 +11,20 @@ for name in ("DATABASE_URL", "SECRET_KEY", "PUBLIC_URL", "GITHUB_OAUTH_CLIENT_ID
     os.environ[name] = ""
 os.environ.update(OPENAI_API_KEY="test-placeholder", LLM_BASE_URL="http://127.0.0.1:9/v1",
                   LLM_HEALTH_CHECK="false", RERANKER="none")
+# The database tests use a new SQLite file each, or this database when it is set in the shell
+# (CI sets a PostgreSQL one). Read now, so a value in backend/.env never counts.
+TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "")
 
 import json
 from types import SimpleNamespace
 from typing import Dict, List, Optional
 
 import pytest
+from sqlalchemy import text
+from sqlalchemy.engine import make_url
 
+from database import Database, normalize_url
+from models import Base
 from openalex_client import OpenAlexResponse
 
 
@@ -156,3 +163,43 @@ def client():
     """A test client for the Flask app (importing api_server never contacts a service)"""
     import api_server
     return api_server.app.test_client()
+
+
+# -- database ----------------------------------------------------------------
+
+def assert_disposable(url: str) -> None:
+    """
+    Refuse to run the tests (which drop the app's tables) on a database that may hold real data.
+    Allowed: SQLite files named test.db or *_test.db, and PostgreSQL databases whose name ends
+    with _test. Not SQLite in memory: there each thread would get its own empty database.
+    """
+    parsed = make_url(normalize_url(url))
+    name = parsed.database or ""
+    if parsed.get_backend_name() == "sqlite":
+        stem = os.path.splitext(os.path.basename(name))[0]
+        disposable = stem == "test" or stem.endswith("_test")
+    else:
+        disposable = name.endswith("_test")
+    if not disposable:
+        raise RuntimeError(f"Refusing to use {parsed.render_as_string(hide_password=True)} for tests: "
+                           "use a database whose name ends with _test")
+
+
+def drop_tables(db: Database) -> None:
+    """Drop the app's tables and Alembic's record of the schema's revision"""
+    Base.metadata.drop_all(db.engine)
+    with db.engine.begin() as connection:
+        connection.execute(text("DROP TABLE IF EXISTS alembic_version"))
+
+
+@pytest.fixture
+def database(tmp_path):
+    """An empty database with every table: a new SQLite file, or TEST_DATABASE_URL emptied"""
+    url = TEST_DATABASE_URL or f"sqlite+pysqlite:///{tmp_path / 'test.db'}"
+    assert_disposable(url)
+    db = Database(url)
+    drop_tables(db)
+    Base.metadata.create_all(db.engine)
+    yield db
+    drop_tables(db)  # Leaves the database as empty as a new one, ready for a migration
+    db.engine.dispose()

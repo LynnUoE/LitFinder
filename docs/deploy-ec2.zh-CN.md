@@ -14,10 +14,12 @@
 │  Caddy：HTTPS 证书、安全响应头                                            │
 │   ├─ /mcp*   → 校验 Bearer token → mcp 容器 :8000                         │
 │   └─ 其他路径 → web 容器 :5001（gunicorn + Flask + 重排模型）               │
+│                 └─ db 容器（PostgreSQL 17，数据卷 pgdata）                 │
 │  backend/.env 和 deploy/.env：密钥和配置，只有你自己可读                     │
 └──────────────────────────────────────────────────────────────────────────┘
 安全组：80/443 对所有人开放；22 (SSH) 只对你的 IP 开放。
 应用和 MCP server 都不对外暴露端口，只能经过 Caddy 访问。
+数据库也不暴露端口，只有其他容器能访问它。
 ```
 
 生产环境新增的内容（`deploy/` 目录）：
@@ -26,9 +28,9 @@
 |---|---|
 | 用量限制（`backend/usage_limits.py`） | 每个会产生费用的接口都有"每个访客每小时"和"全站每天"两级上限；超过任意一个，接口返回 HTTP 429，并带上 `Retry-After` |
 | `deploy/Caddyfile` | HTTPS、HTTP 自动跳转 HTTPS、安全响应头；`/mcp` 要求 `Authorization: Bearer <MCP_TOKEN>` |
-| `deploy/docker-compose.prod.yml` | 加入 Caddy；取消应用对外暴露的端口；开启用量限制；信任 Caddy 传来的 `X-Forwarded-For`；禁止跨域调用 API；日志轮转 |
+| `deploy/docker-compose.prod.yml` | 加入 Caddy；取消应用对外暴露的端口；要求设置数据库密码；开启用量限制；信任 Caddy 传来的 `X-Forwarded-For`；禁止跨域调用 API；日志轮转 |
 | `deploy/setup-server.sh` | 服务器一次性初始化：swap、从 Docker 官方 apt 源安装 Docker、防火墙、自动安全更新 |
-| `deploy/deploy.sh` | 先检查配置文件，再构建并启动所有服务；也可以带上正确的配置文件执行任意 `docker compose` 命令 |
+| `deploy/deploy.sh` | 先检查配置文件、备份数据库，再构建并启动所有服务；也可以带上正确的配置文件执行任意 `docker compose` 命令 |
 | `deploy/ci-deploy.sh` | 由 CI/CD workflow 通过 SSH 调用：把服务器更新到 `main` 上的某个提交，再执行 `deploy.sh` |
 
 ## 费用
@@ -127,17 +129,20 @@ cp backend/.env.example backend/.env && nano backend/.env && chmod 600 backend/.
 
 至少要填 `OPENAI_API_KEY`、`OPENALEX_API_KEY` 和 `RESEARCHER_EMAIL`。`DEBUG`、`HOST`、`PORT` 会被 Docker Compose 覆盖。
 
-创建部署配置（访问地址和 MCP token）。先生成一个随机 token：
+创建部署配置：访问地址、MCP token 和数据库密码。先生成 token 和密码：
 
 ```bash
-openssl rand -hex 32
+openssl rand -hex 32   # MCP_TOKEN
+openssl rand -hex 24   # POSTGRES_PASSWORD
 ```
 
 ```bash
 cp deploy/.env.example deploy/.env && nano deploy/.env && chmod 600 deploy/.env
 ```
 
-构建并启动。第一次在服务器上构建 Python 镜像大约需要 10–15 分钟，另外还有一个构建前端的 Node 阶段：
+`POSTGRES_PASSWORD` 必须是 24 位以上的字母和数字。它在第一次创建数据库时生效，所以要在第一次启动前设置；之后再修改 `deploy/.env` 里的值，并不会改变数据库的密码。
+
+构建并启动。第一次在服务器上构建 Python 镜像大约需要 10–15 分钟，另外还有一个构建前端的 Node 阶段。PostgreSQL 先启动，应用启动时会创建它的数据表：
 
 ```bash
 deploy/deploy.sh
@@ -145,7 +150,7 @@ deploy/deploy.sh
 
 ## 5. 检查
 
-健康检查应该返回 `"status": "healthy"`、`checks` 下的 `"llm": {"status": "ok"}` 和当天的用量。如果 LLM 服务商不接受 API key（填错或过期），它会返回 503 和 `"status": "unhealthy"`，`deploy/deploy.sh ps` 里 web 容器也会显示 unhealthy：
+健康检查应该返回 `"status": "healthy"`、`checks` 下的 `"llm": {"status": "ok"}` 和 `"db": {"status": "ok"}`，以及当天的用量。如果 LLM 服务商不接受 API key（填错或过期），或者数据库没有响应，它会返回 503 和 `"status": "unhealthy"`，`deploy/deploy.sh ps` 里 web 容器也会显示 unhealthy：
 
 ```bash
 curl https://你的地址/api/health_check
@@ -173,6 +178,10 @@ claude mcp add --transport http litfinder-cloud https://你的地址/mcp --heade
 | 查看状态 | `deploy/deploy.sh ps` |
 | 重启后自动恢复 | 自动：Docker 开机自启，容器设置了 `restart: unless-stopped` |
 | 调整上限 | 修改 `backend/.env` 里的 `LIMIT_*`，再运行 `deploy/deploy.sh` |
+| 备份数据库 | 自动：`deploy/deploy.sh` 每次更新前都会把 `pg_dump` 备份存到 `~/litfinder-backups`，保留最新的 7 份。备份和数据在同一块磁盘上，所以还应定期做 EBS 快照（EC2 → Lifecycle Manager） |
+| 恢复备份 | `deploy/deploy.sh exec -T db pg_restore -U litfinder -d litfinder --clean --if-exists < ~/litfinder-backups/文件名.dump` |
+| 查询数据库 | `deploy/deploy.sh exec db psql -U litfinder litfinder`（在容器内运行）；数据库日志：`deploy/deploy.sh logs db` |
+| 回退到旧的提交 | `git checkout 提交 && deploy/deploy.sh`。如果新版本加了迁移，旧版本无法在新的表结构上启动：先用新版本的代码撤销迁移，`deploy/deploy.sh exec web alembic -c backend/alembic.ini downgrade 版本号`（会删除该迁移新增的内容），或者恢复更新前的备份 |
 | 暂停省钱 | EC2 → Instances → Stop；需要时再 Start（Elastic IP 不变） |
 | 费用监控 | AWS Budgets 邮件、OpenAI 用量页面、`/api/health_check` 里的 `usage` |
 
@@ -180,7 +189,7 @@ claude mcp add --transport http litfinder-cloud https://你的地址/mcp --heade
 
 - SSH 只接受密钥登录（EC2 上 Ubuntu 的默认设置）。如果你的 IP 变了，要更新安全组里的 SSH 规则。
 - `backend/.env` 和 `deploy/.env` 已被 git 忽略，永远不要提交。怀疑泄露时立即更换 API key。
-- 防火墙（ufw）只放行 SSH、HTTP、HTTPS。Docker 对外发布的端口会绕过 ufw，所以生产配置只发布 Caddy 的端口。
+- 防火墙（ufw）只放行 SSH、HTTP、HTTPS。Docker 对外发布的端口会绕过 ufw，所以生产配置只发布 Caddy 的端口。数据库完全不发布端口。
 - 应用没有用户账号体系。用量上限封顶了任何人能花掉的钱，但在上限之内，任何人都可以使用这个演示。
 
 ## 7. 自动部署（CI/CD）
@@ -189,8 +198,8 @@ claude mcp add --transport http litfinder-cloud https://你的地址/mcp --heade
 
 | Job | 作用 |
 |---|---|
-| `test` | 运行离线测试 |
-| `docker` | 构建生产镜像，并检查应用能在镜像里启动 |
+| `test` | 检查数据库迁移与模型是否一致，然后在 PostgreSQL 上运行离线测试 |
+| `docker` | 构建生产镜像，并检查应用在没有数据库和有数据库时都能在镜像里启动 |
 | `deploy` | 只在 `main` 上、前两个 job 通过后运行：通过 SSH 连接服务器，服务器快进到这个提交并执行 `deploy/deploy.sh`；然后检查线上站点的 `/api/health_check` |
 
 也就是说，合并一个 pull request 就会更新线上站点，而测试不通过或镜像构建失败的提交不会被部署。`deploy` 默认跳过，按下面的步骤开启：
@@ -227,5 +236,7 @@ ssh -i ~/.ssh/litfinder.pem ubuntu@YOUR_ADDRESS 'rm ~/.ssh/github_actions'   # �
 | 浏览器连不上 | 安全组没有放行 80/443，或者域名还没解析到 Elastic IP |
 | 刚启动时证书报错 | Caddy 还在申请证书，查看 `deploy/deploy.sh logs caddy` |
 | 构建被中断或服务器卡死 | 内存不足：用 `swapon --show` 确认 swap 已开启 |
-| `web` 不停重启 | 查看 `deploy/deploy.sh logs web`，通常是 `backend/.env` 缺少 `OPENAI_API_KEY` |
+| `web` 不停重启 | 查看 `deploy/deploy.sh logs web`，通常是 `backend/.env` 缺少 `OPENAI_API_KEY`，或者启动时数据库出错（`deploy/deploy.sh logs db`） |
+| `deploy/deploy.sh` 提示 `POSTGRES_PASSWORD in deploy/.env must be 24+ letters and digits` | 在第一次创建数据库之前补上：`echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)" >> deploy/.env` |
+| 健康检查返回 503 且 `"db": {"status": "error"}` | 数据库容器没在运行，或拒绝了应用的密码：`deploy/deploy.sh ps` 和 `deploy/deploy.sh logs db` |
 | 提示 "The public demo has used today's ..." | 达到了每日上限，UTC 零点重置，或调高 `LIMIT_*` |

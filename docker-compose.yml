@@ -1,19 +1,49 @@
-# docker compose up --build                     web app at http://localhost:5001
+# docker compose up --build                     web app at http://localhost:5001, with PostgreSQL
 # docker compose --profile mcp up --build       also the MCP server at http://localhost:8000/mcp
+# docker compose up -d db                       only PostgreSQL, at localhost:5432 for a dev server
 #
-# Host ports can be changed with LITFINDER_PORT and LITFINDER_MCP_PORT.
+# Host ports can be changed with LITFINDER_PORT, LITFINDER_MCP_PORT and LITFINDER_DB_PORT.
 # Settings and API keys are read from backend/.env (copy backend/.env.example).
+# The database password is POSTGRES_PASSWORD from the environment (or --env-file), default
+# "litfinder". Use letters and digits only, because it goes into the app's DATABASE_URL; it takes
+# effect when the pgdata volume is first created.
 services:
+  db:
+    # Pinned major version: PostgreSQL won't start on a data directory from another major
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: litfinder
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-litfinder}
+      POSTGRES_DB: litfinder
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      # Localhost only, for a dev server and tools outside Docker; the production file removes it
+      - "127.0.0.1:${LITFINDER_DB_PORT:-5432}:5432"
+    healthcheck:
+      # -h 127.0.0.1: while the image creates the database, its server listens on the socket only,
+      # so this waits for the real server
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U litfinder -d litfinder"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
   web:
     build: .
     image: litfinder
     env_file: backend/.env
+    depends_on:
+      db:
+        condition: service_healthy
     environment:
       DEBUG: "false"
       HOST: 0.0.0.0
       PORT: "5001"
       # The frontend built into the image; overrides an old STATIC_FOLDER=../frontend in backend/.env
       STATIC_FOLDER: ../web/dist
+      # The app applies new migrations when it starts
+      DATABASE_URL: postgresql+psycopg://litfinder:${POSTGRES_PASSWORD:-litfinder}@db:5432/litfinder
     ports:
       # Localhost only: the app spends your API credits
       - "127.0.0.1:${LITFINDER_PORT:-5001}:5001"
@@ -36,3 +66,6 @@ services:
     ports:
       - "127.0.0.1:${LITFINDER_MCP_PORT:-8000}:8000"
     restart: unless-stopped
+
+volumes:
+  pgdata:

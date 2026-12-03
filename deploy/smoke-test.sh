@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Start a LitFinder image and check that it serves the app, that the agent's event stream
-# passes through the production Caddyfile event by event, and that the agent stops when the
-# client disconnects (CI's docker job runs this).
+# passes through the production Caddyfile event by event, that the agent stops when the
+# client disconnects, and that the app migrates a PostgreSQL database when it starts (CI's
+# docker job runs this).
 #
 #   deploy/smoke-test.sh                  # test litfinder:ci
 #   deploy/smoke-test.sh litfinder        # or another image
@@ -17,12 +18,18 @@ image=${1:-litfinder:ci}
 port=${SMOKE_PORT:-5099}
 caddy_port=${SMOKE_CADDY_PORT:-5098}
 network=litfinder-smoke
-containers=(litfinder-smoke litfinder-smoke-caddy litfinder-smoke-llm)
+containers=(litfinder-smoke litfinder-smoke-caddy litfinder-smoke-llm litfinder-smoke-db)
 
 # The Caddy image production runs: deploy/docker-compose.prod.yml is the one place it is pinned
 caddy_image=$(sed -n 's/^ *image: *\(caddy:[^ ]*\).*/\1/p' deploy/docker-compose.prod.yml | head -n 1)
 if [ -z "$caddy_image" ]; then
     echo "FAIL: no caddy image in deploy/docker-compose.prod.yml" >&2
+    exit 1
+fi
+# The PostgreSQL image docker-compose.yml runs
+db_image=$(sed -n 's/^ *image: *\(postgres:[^ ]*\).*/\1/p' docker-compose.yml | head -n 1)
+if [ -z "$db_image" ]; then
+    echo "FAIL: no postgres image in docker-compose.yml" >&2
     exit 1
 fi
 
@@ -163,6 +170,8 @@ status, headers, body = get("/api/health_check")
 health = json.loads(body)
 check(status == 200 and health["status"] == "healthy",
       f"/api/health_check is 200 and healthy (got {status}, {health.get('status')!r})")
+check(health["checks"].get("db") == {"status": "not_configured"},
+      f"the health check reports no database (got {health['checks'].get('db')!r})")
 
 status, headers, body = get("/")
 check(status == 200 and b'id="root"' in body and headers.get("Content-Security-Policy"),
@@ -305,5 +314,58 @@ calls = llm_calls()
 check(calls == 2, f"no LLM call started after the client disconnected during the second one (got {calls} calls)")
 PY
 docker rm -f litfinder-smoke litfinder-smoke-caddy litfinder-smoke-llm >/dev/null
+
+echo "Run 2: $image with $db_image, on http://127.0.0.1:$port"
+docker run -d --name litfinder-smoke-db --network "$network" \
+    -e POSTGRES_USER=litfinder -e POSTGRES_PASSWORD=litfinder -e POSTGRES_DB=litfinder "$db_image" >/dev/null
+# -h 127.0.0.1: while the image creates the database, its server listens on the socket only
+for attempt in $(seq 1 30); do
+    if docker exec litfinder-smoke-db pg_isready -h 127.0.0.1 -U litfinder -d litfinder >/dev/null 2>&1; then
+        break
+    fi
+    if [ "$attempt" -eq 30 ]; then
+        echo "FAIL: PostgreSQL wasn't ready after 30 s" >&2
+        exit 1
+    fi
+    sleep 1
+done
+docker run -d --name litfinder-smoke --network "$network" --network-alias web \
+    -p "127.0.0.1:$port:5001" "${app_env[@]}" \
+    -e DATABASE_URL=postgresql+psycopg://litfinder:litfinder@litfinder-smoke-db:5432/litfinder "$image" >/dev/null
+
+# check_db_health WHAT: the app answers its health check with the database ok
+check_db_health() {
+    wait_for "http://127.0.0.1:$port/api/health_check" litfinder-smoke
+    python3 - "http://127.0.0.1:$port/api/health_check" "$1" <<'PY'
+import json
+import sys
+import urllib.error
+import urllib.request
+
+url, what = sys.argv[1], sys.argv[2]
+try:
+    with urllib.request.urlopen(url, timeout=30) as response:
+        status, health = response.status, json.loads(response.read())
+except urllib.error.HTTPError as error:
+    status, health = error.code, json.loads(error.read())
+db = health.get("checks", {}).get("db")
+if not (status == 200 and health.get("status") == "healthy" and db and db.get("status") == "ok"):
+    sys.exit(f"FAIL: {what}: /api/health_check is 200 with the database ok (got {status}, {db!r})")
+print(f"ok: {what}: /api/health_check is 200 with the database ok")
+PY
+}
+
+# The app migrated the database before it answered (wsgi exits if the migrations fail)
+check_db_health "first start"
+current=$(docker exec litfinder-smoke alembic -c backend/alembic.ini current 2>&1) || true
+if ! grep -q "(head)" <<<"$current"; then
+    echo "FAIL: the database isn't at the newest migration: $current" >&2
+    exit 1
+fi
+echo "ok: the database is at the newest migration ($(grep "(head)" <<<"$current"))"
+# A restart finds the schema up to date, as every deploy after the first does
+docker restart litfinder-smoke >/dev/null
+check_db_health "after a restart"
+docker rm -f litfinder-smoke litfinder-smoke-db >/dev/null
 
 echo "Smoke test passed"

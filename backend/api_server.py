@@ -18,7 +18,8 @@ from openalex_client import create_client
 from research_analyzer import create_analyzer
 from literature_searcher import create_literature_searcher, LiteratureSearcher
 from agent import ResearchAgent
-from health import LLMKeyCheck, create_check_client
+from database import Database
+from health import DatabaseCheck, LLMKeyCheck, create_check_client
 from llm import DEFAULT_LLM_MODEL
 from usage_limits import Limit, UsageLimiter
 from werkzeug.middleware.proxy_fix import ProxyFix
@@ -87,6 +88,9 @@ class Config:
     # /api/health_check asks the LLM provider whether it accepts the key (free, at most every 5 minutes)
     # and answers 503 if it doesn't. Turn off where the key is a placeholder, e.g. CI's image smoke test.
     LLM_HEALTH_CHECK = os.getenv("LLM_HEALTH_CHECK", "true").lower() == "true"
+    # PostgreSQL, e.g. postgresql://user:password@host:5432/name (docker compose sets it). Unset:
+    # the app keeps no data. The app brings the schema up to date when it starts.
+    DATABASE_URL = os.getenv("DATABASE_URL") or None
 
     @classmethod
     def validate(cls):
@@ -123,6 +127,10 @@ usage_limiter: Optional[UsageLimiter] = UsageLimiter(
 llm_key_check: Optional[LLMKeyCheck] = LLMKeyCheck(
     lambda: create_check_client(Config.LLM_API_KEY, Config.LLM_BASE_URL)
 ) if Config.LLM_HEALTH_CHECK and Config.LLM_API_KEY else None
+
+# The database, if one is configured. Creating it doesn't connect; initialize_app migrates it.
+db: Optional[Database] = Database(Config.DATABASE_URL) if Config.DATABASE_URL else None
+db_check: Optional[DatabaseCheck] = DatabaseCheck(db.ping, redact=db.redact) if db else None
 
 
 @app.before_request
@@ -374,14 +382,18 @@ def with_shell_headers(response):
 
 @app.route('/api/health_check')
 def health_check():
-    """Health check endpoint for monitoring: 503 when the LLM provider rejects the API key"""
+    """
+    Health check endpoint for monitoring: 503 when the LLM provider rejects the API key or the
+    database (if one is configured) doesn't answer
+    """
     llm = llm_key_check.status() if llm_key_check else {'status': 'not_checked'}
-    healthy = llm['status'] != 'invalid_key'
+    database = db_check.status() if db_check else {'status': 'not_configured'}
+    healthy = llm['status'] != 'invalid_key' and database['status'] != 'error'
     return jsonify({
         'status': 'healthy' if healthy else 'unhealthy',
         'timestamp': datetime.now().isoformat(),
         'version': '1.0.0',
-        'checks': {'llm': llm},
+        'checks': {'llm': llm, 'db': database},
         'stats': request_stats,
         'usage': usage_limiter.usage() if usage_limiter else None
     }), 200 if healthy else 503
@@ -979,6 +991,12 @@ def initialize_app():
         # Validate configuration
         Config.validate()
 
+        # Apply new database migrations. Several processes starting at once take turns (an
+        # advisory lock in migrations/env.py), and a failed migration rolls back and stops startup.
+        if db is not None:
+            revision = db.upgrade_schema()
+            logger.info(f"Database schema is at revision {revision}")
+
         # The API works without the frontend build, so only warn
         if not os.path.isfile(os.path.join(Config.STATIC_FOLDER, 'index.html')):
             logger.warning(f"No frontend build in {Config.STATIC_FOLDER}: run npm --prefix web ci && "
@@ -997,7 +1015,9 @@ def initialize_app():
         logger.info("Application initialized successfully")
         return True
     except Exception as e:
-        logger.error(f"Error initializing application: {str(e)}")
+        # A database error can quote the database URL; never log its password
+        message = db.redact(str(e)) if db else str(e)
+        logger.error(f"Error initializing application: {message}")
         return False
 
 # Main entry point

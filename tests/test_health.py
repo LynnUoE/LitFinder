@@ -5,7 +5,7 @@ import openai
 import pytest
 
 import api_server
-from health import LLMKeyCheck
+from health import DatabaseCheck, LLMKeyCheck
 
 
 def api_error(cls, status: int, message: str):
@@ -106,3 +106,32 @@ def test_health_endpoint_without_the_check(monkeypatch):
     monkeypatch.setattr(api_server, "llm_key_check", None)
     response = api_server.app.test_client().get("/api/health_check")
     assert response.status_code == 200 and response.get_json()["checks"]["llm"] == {"status": "not_checked"}
+
+
+def test_health_endpoint_reports_an_unreachable_database(monkeypatch):
+    def ping():
+        raise OSError("connection refused by db.internal")
+
+    monkeypatch.setattr(api_server, "llm_key_check", None)
+    monkeypatch.setattr(api_server, "db_check", DatabaseCheck(ping))
+    response = api_server.app.test_client().get("/api/health_check")
+    assert response.status_code == 503
+    body = response.get_json()
+    assert body["status"] == "unhealthy" and body["checks"]["db"]["status"] == "error"
+    assert body["checks"]["db"]["message"] == "The database is unreachable" and "db.internal" not in response.text
+
+
+def test_health_endpoint_with_a_working_database(monkeypatch):
+    monkeypatch.setattr(api_server, "llm_key_check", None)
+    monkeypatch.setattr(api_server, "db_check", DatabaseCheck(lambda: None))
+    response = api_server.app.test_client().get("/api/health_check")
+    assert response.status_code == 200 and response.get_json()["checks"]["db"]["status"] == "ok"
+
+
+def test_health_endpoint_without_a_database(monkeypatch):
+    monkeypatch.setattr(api_server, "llm_key_check", None)
+    monkeypatch.setattr(api_server, "db_check", None)
+    response = api_server.app.test_client().get("/api/health_check")
+    assert response.status_code == 200
+    body = response.get_json()
+    assert body["status"] == "healthy" and body["checks"]["db"] == {"status": "not_configured"}
