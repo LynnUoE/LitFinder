@@ -1,8 +1,9 @@
 # CI on every pull request and push to main; CD to the EC2 server after CI passes on main.
 #
-#   test    offline unit tests (fake LLM / OpenAlex / GitHub clients, so no secrets)
-#   docker  build the production image and check that the app starts in it (deploy/smoke-test.sh)
-#   deploy  main only: the server pulls this commit and rebuilds (docs/deploy-ec2.md, "Automatic deployment")
+#   test      offline unit tests (fake LLM / OpenAlex / GitHub clients, so no secrets)
+#   frontend  typecheck, lint, test and build the React app in web/
+#   docker    build the production image and check that the app starts in it (deploy/smoke-test.sh)
+#   deploy    main only: the server pulls this commit and rebuilds (docs/deploy-ec2.md, "Automatic deployment")
 name: CI/CD
 
 on:
@@ -40,6 +41,30 @@ jobs:
       - name: Check the deploy scripts' syntax
         run: for script in deploy/*.sh; do bash -n "$script"; done
 
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: web/.nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Lint
+        run: npm run lint
+      - name: Run the tests
+        run: npm test
+      - name: Build
+        run: npm run build
+
   docker:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -58,7 +83,7 @@ jobs:
         run: deploy/smoke-test.sh litfinder:ci
 
   deploy:
-    needs: [test, docker]
+    needs: [test, frontend, docker]
     # Off until the repository variable DEPLOY_ENABLED is "true", so CI works before the server is set up
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
     runs-on: ubuntu-latest

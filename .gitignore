@@ -6,6 +6,8 @@ venv/
 
 # Secrets
 .env
+.env.*
+!.env.example
 
 # Runtime output
 eval/.cache/
