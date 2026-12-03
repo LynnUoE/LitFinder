@@ -4,6 +4,7 @@ import time
 from datetime import datetime
 from dataclasses import dataclass
 import logging
+import re
 from urllib.parse import quote
 import html
 
@@ -139,6 +140,11 @@ class OpenAlexClient:
             # Own handler already prints; don't also bubble up to the root logger (duplicate lines)
             self.logger.propagate = False
 
+    def _redact(self, text: str) -> str:
+        """text without the API key: requests puts the whole request URL, key included, in its errors"""
+        text = re.sub(r'(api_key=)[^&\s)\'"]+', r'\1[redacted]', text)
+        return text.replace(self.api_key, '[redacted]') if self.api_key else text
+
     def _make_request(
         self,
         endpoint: str,
@@ -174,7 +180,8 @@ class OpenAlexClient:
                         error_data = response.json() if response.content else {}
                     except ValueError:
                         error_data = {}
-                    error_message = error_data.get('message') or f"HTTP {response.status_code}: {response.text[:200]}"
+                    error_message = self._redact(
+                        str(error_data.get('message') or f"HTTP {response.status_code}: {response.text[:200]}"))
                     self.logger.error(f"API Error: {error_message}")
                     
                     if response.status_code == 429:
@@ -213,20 +220,23 @@ class OpenAlexClient:
                 )
                 
             except requests.exceptions.RequestException as e:
-                self.logger.error(f"Request failed (attempt {attempt + 1}/{self.max_retries}): {str(e)}")
+                # str(e) can hold the request URL with the API key and the email. Log it redacted, and
+                # return only the error type: the error reaches the agent's trace and the API's users.
+                self.logger.error(
+                    f"Request failed (attempt {attempt + 1}/{self.max_retries}): {self._redact(str(e))}")
                 if attempt == self.max_retries - 1:
                     return OpenAlexResponse(
                         status_code=getattr(e.response, 'status_code', 500),
                         data={},
-                        error=str(e)
+                        error=f"Request to OpenAlex failed ({type(e).__name__})"
                     )
                 time.sleep(self.rate_limit_delay * (attempt + 1))
             except Exception as e:
-                self.logger.error(f"Unexpected error during API request: {str(e)}")
+                self.logger.error(f"Unexpected error during API request: {self._redact(str(e))}")
                 return OpenAlexResponse(
                     status_code=500,
                     data={},
-                    error=f"Unexpected error: {str(e)}"
+                    error=f"Unexpected error in the request to OpenAlex ({type(e).__name__})"
                 )
             
             time.sleep(self.rate_limit_delay)

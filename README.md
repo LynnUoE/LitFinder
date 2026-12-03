@@ -207,6 +207,61 @@ Example: a real response to *"contrastive learning for molecular representations
 }
 ```
 
+**Streaming the steps.** `POST /api/agent-search/stream` takes the same request and sends the run as Server-Sent Events while it happens, so a client can show each tool call as it starts and finishes. Read it with `fetch` rather than `EventSource`: it is a POST, so the query stays out of URLs and proxy logs; errors before the stream starts (`400`, `429`, `503`) come back as plain JSON with their status; and nothing reconnects on its own and pays for a second run.
+
+| Event | `data` |
+|---|---|
+| `run_started` | `model`, and `max_steps` after clamping to 2-10 |
+| `step_started` | `step`, and `final`: `true` on the last step, where the model has to answer |
+| `llm_finished` | `step`, `tool_calls` (how many tools the model asked for; `0` when it answered) and the running `usage` totals |
+| `tool_started` | `step`, `call_id`, `tool`, `arguments` |
+| `tool_finished` | The trace entry (`step`, `tool`, `arguments`, `result`, `duration_ms`) plus `call_id` and `preview`: up to 3 titles or names the tool returned |
+| `result` | The body `POST /api/agent-search` returns, success or error, with `response_time` and `run_id: null` |
+| `error` | `{"status": "error", "message": "The agent stopped unexpectedly. Please try again."}` after an unexpected failure |
+
+`result` or `error` is always the last event. A step's tool calls run in parallel, so their `tool_finished` events arrive in the order the calls finish. After 15 s without an event the server sends a `: ping` comment, so proxies keep the connection open. When the client disconnects, the agent stops before its next LLM call; noticing the disconnect can take up to two pings. At most 6 agent searches run at once, streamed or not; beyond that both endpoints answer `503` with `code: "busy"` and `Retry-After: 30`.
+
+A real run, abridged. The two searches started 3.0 s in and finished at 3.8 s and 4.0 s, in the opposite order, and the answer arrived at 11.3 s:
+
+```bash
+curl -N -X POST http://localhost:5001/api/agent-search/stream -H 'Content-Type: application/json' \
+  -d '{"query": "graph neural networks for drug discovery", "options": {"max_steps": 2}}'
+```
+
+```text
+: stream opened
+
+event: run_started
+data: {"model": "gpt-4o-mini", "max_steps": 2}
+
+event: step_started
+data: {"step": 1, "final": false}
+
+event: llm_finished
+data: {"step": 1, "tool_calls": 2, "usage": {"prompt_tokens": 1282, "completion_tokens": 104, "llm_calls": 1}}
+
+event: tool_started
+data: {"step": 1, "call_id": "call_9VEK...", "tool": "search_papers", "arguments": {"query": "graph neural networks drug discovery", ...}}
+
+event: tool_started
+data: {"step": 1, "call_id": "call_tFlx...", "tool": "search_papers", "arguments": {"query": "GNNs drug discovery", ...}}
+
+event: tool_finished
+data: {"step": 1, "tool": "search_papers", ..., "result": "10 papers", "duration_ms": 798, "call_id": "call_tFlx...", "preview": ["Recent Developments in GNNs for Drug Discovery", "Acceleration Of Drug Discovery Using GNN", ...]}
+
+event: tool_finished
+data: {"step": 1, "tool": "search_papers", ..., "result": "10 papers", "duration_ms": 963, "call_id": "call_9VEK...", "preview": ["Molecular generative Graph Neural Networks for Drug Discovery", ...]}
+
+event: step_started
+data: {"step": 2, "final": true}
+
+event: llm_finished
+data: {"step": 2, "tool_calls": 0, "usage": {"prompt_tokens": 9067, "completion_tokens": 443, "llm_calls": 2}}
+
+event: result
+data: {"status": "success", "original_query": "graph neural networks for drug discovery", "summary": "I found several relevant papers ...", "results": [...], "run_id": null, ...}
+```
+
 The web UI shows the summary, a "Why it's here" note on each result, the recommended researchers, and the tool-call trace with token usage.
 
 ## MCP Server
@@ -266,7 +321,8 @@ Both call the same `tools.py` code.
 | Endpoint | Description |
 |---|---|
 | `POST /api/search` | Pipeline search from a natural-language query |
-| `POST /api/agent-search` | Agent search; `options.max_steps` caps LLM calls (2-10) |
+| `POST /api/agent-search` | Agent search on a `query` of up to 1000 characters; `options.max_steps` caps LLM calls (2-10) |
+| `POST /api/agent-search/stream` | The same agent search, streamed as Server-Sent Events and ending with the `/api/agent-search` body ([events](#agent-search-function-calling)) |
 | `POST /api/advanced-search` | Search with explicit research areas, topics and methodologies |
 | `POST /api/interdisciplinary-search` | Search across several disciplines |
 | `GET /api/publication/{id}` | Publication details and its most-cited references (OpenAlex ID or DOI) |
@@ -274,7 +330,7 @@ Both call the same `tools.py` code.
 | `POST /api/process-query` | Structured query analysis without searching |
 | `GET /api/health_check` | Health, request stats and usage. Also checks that the LLM provider accepts the API key (free, at most every 5 minutes) and answers `503` with `"status": "unhealthy"` if it doesn't, e.g. when the key has expired |
 
-Errors return a JSON body with `status: "error"` and a `message`. LLM or OpenAlex failures return `502`, unknown publications and GET requests to unknown `/api/...` paths `404` (a POST, PUT or DELETE to an unknown path gets `405`), invalid input `400` or `422`, and a usage limit `429` with a `Retry-After` header, plus `retry_after` (seconds) and `code: "rate_limited"` in the body.
+Errors return a JSON body with `status: "error"` and a `message`. LLM or OpenAlex failures return `502`, unknown publications and GET requests to unknown `/api/...` paths `404` (a POST, PUT or DELETE to an unknown path gets `405`), invalid input `400` or `422`, and a usage limit `429` with a `Retry-After` header, plus `retry_after` (seconds) and `code: "rate_limited"` in the body. When 6 agent searches are already running, the agent endpoints answer `503` with `code: "busy"`, `retry_after: 30` and `Retry-After: 30`.
 
 ## Testing
 
@@ -284,9 +340,9 @@ pytest                      # backend
 npm --prefix web test       # frontend (after npm --prefix web ci)
 ```
 
-The 153 backend tests run offline in under a second. Fake LLM, OpenAlex and reranker clients stand in for the real services. The tests don't use the LLM or OpenAlex keys in `backend/.env`, and they point the LLM at a closed local port, so they never spend API credit. The 194 frontend tests (Vitest and React Testing Library) run in jsdom against a stubbed `fetch`, in about 4 seconds. The tests cover:
+The 205 backend tests run offline in about a second. Fake LLM, OpenAlex and reranker clients stand in for the real services. The tests don't use the LLM or OpenAlex keys in `backend/.env`, and they point the LLM at a closed local port, so they never spend API credit. The 194 frontend tests (Vitest and React Testing Library) run in jsdom against a stubbed `fetch`, in about 4 seconds. The tests cover:
 
-- retrieval: semantic search, keyword query fusion, duplicate merging, filters, reranking, the citation prior, citation expansion, strategy defaults, OpenAlex budget errors and timeouts
+- retrieval: semantic search, keyword query fusion, duplicate merging, filters, reranking, the citation prior, citation expansion, strategy defaults, OpenAlex budget errors and timeouts, OpenAlex request errors that never show the API key
 - the evaluation metrics
 - the health check's API key check: caching, rejected keys, inconclusive failures
 - the API routes: JSON `404` for GET requests to unknown `/api` paths, the `Allow` header on `405`, a usage limit on every endpoint that spends API credit
@@ -294,6 +350,7 @@ The 153 backend tests run offline in under a second. Fake LLM, OpenAlex and rera
 - the web app: formatting and citation export, URL parameters, browser storage, the API client, the search form (including IME input), scroll restoration, and the home, results, paper and saved pages
 - tool schemas and argument validation
 - the agent loop: `tool_call_id` pairing, parallel calls, invented IDs, forced final step, API errors
+- the agent's event stream: event order, events from parallel tool calls, an unchanged final result, a closing `result` or `error` event even when something fails, heartbeats, stopping when the client disconnects, the cap on agent searches running at once
 - the Structured Outputs fallback
 - the MCP server, through the SDK's in-process client
 - the GitHub tools: search queries, result formatting, input validation, rate-limit and other API errors
@@ -357,9 +414,9 @@ To use the image as an MCP server over stdio, e.g. in Claude Desktop, have the h
 
 **Public server on AWS EC2.** [docs/deploy-ec2.md](docs/deploy-ec2.md) walks through a ~US$17/month setup: one t4g.small instance running the Docker Compose stack behind Caddy, which gets HTTPS certificates automatically and requires a token for `/mcp`. For a public deployment the app enforces usage limits on every endpoint that spends API credit (per client per hour and per day site-wide, HTTP 429 with `Retry-After` when exceeded), so a public link can't run up your bill.
 
-**CI/CD.** A GitHub Actions workflow (`.github/workflows/ci.yml`) runs on every pull request and push to `main`. It runs the backend tests; typechecks, lints, tests and builds the frontend; and builds the Docker image and checks that the app in it serves the frontend and the API. After all three pass on `main`, it deploys that commit to the server over SSH and checks the live site's health endpoint. The workflow's SSH key can only run `deploy/ci-deploy.sh`, which deploys nothing but commits of `main`. Deployment is off until you set it up ([guide, section 7](docs/deploy-ec2.md#7-automatic-deployment-cicd)).
+**CI/CD.** A GitHub Actions workflow (`.github/workflows/ci.yml`) runs on every pull request and push to `main`. It runs the backend tests; typechecks, lints, tests and builds the frontend; and builds the Docker image and checks that the app in it serves the frontend and the API, and that the agent's event stream passes through the production Caddyfile uncompressed, one event at a time. After all three pass on `main`, it deploys that commit to the server over SSH and checks the live site's health endpoint. The workflow's SSH key can only run `deploy/ci-deploy.sh`, which deploys nothing but commits of `main`. Deployment is off until you set it up ([guide, section 7](docs/deploy-ec2.md#7-automatic-deployment-cicd)).
 
-Without Docker, run the app under gunicorn bound to the loopback interface (`gunicorn --chdir backend --threads 8 --timeout 180 -b 127.0.0.1:5001 wsgi:app`) and put Nginx in front of it. Flask serves the built frontend as well as the API, so Nginx proxies every path to it; `config/nginx.conf` is an example. The frontend calls the same-origin path `/api`, so it works unchanged behind the proxy.
+Without Docker, run the app under gunicorn bound to the loopback interface (`gunicorn --chdir backend --threads 16 --timeout 180 --graceful-timeout 30 -b 127.0.0.1:5001 wsgi:app`) and put Nginx in front of it. Flask serves the built frontend as well as the API, so Nginx proxies every path to it, with buffering and gzip turned off for the agent's event stream (`/api/agent-search/stream`); `config/nginx.conf` is an example. The frontend calls the same-origin path `/api`, so it works unchanged behind the proxy.
 
 ## Known Limitations and Roadmap
 

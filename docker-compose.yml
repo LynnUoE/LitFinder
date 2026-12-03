@@ -23,6 +23,8 @@ services:
       timeout: 5s
       start_period: 30s
       retries: 3
+    # gunicorn gives running agent searches 30 s to finish when the container stops
+    stop_grace_period: 35s
     restart: unless-stopped
 
   mcp:

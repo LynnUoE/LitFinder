@@ -154,3 +154,42 @@ def test_requests_time_out_and_are_retried(monkeypatch):
     response = client.search_works("x")
     assert response.error is None
     assert seen == [(5, 30), (5, 30)]  # every request has a timeout; the stalled one was retried
+
+
+def unreachable(method, url, params=None, timeout=None):
+    """A session.request that fails like requests does, with the request URL in the message"""
+    import requests
+    from urllib.parse import urlencode
+    raise requests.exceptions.ConnectionError(
+        f"HTTPSConnectionPool(host='api.openalex.org', port=443): Max retries exceeded with url: "
+        f"/works?{urlencode(params)} (Caused by NewConnectionError('Failed to establish a new connection'))")
+
+
+def test_request_errors_never_reveal_the_api_key_or_email(monkeypatch):
+    import logging
+    client = OpenAlexClient("ops@example.com", api_key="SECRET-KEY", max_retries=2, rate_limit_delay=0)
+    client.session.request = unreachable
+    monkeypatch.setattr(client.logger, "disabled", False)
+    logged = []
+    handler = logging.Handler()
+    handler.emit = lambda record: logged.append(record.getMessage())
+    client.logger.addHandler(handler)
+    try:
+        error = ToolExecutor(client).execute("search_papers", search_args())["error"]
+    finally:
+        client.logger.removeHandler(handler)
+
+    # The error reaches the agent's trace, its event stream and the LLM: only the error type
+    assert error == "OpenAlex search failed: Request to OpenAlex failed (ConnectionError)"
+    failures = [line for line in logged if line.startswith("Request failed")]
+    assert len(failures) == 2 and all("api_key=[redacted]" in line for line in failures)
+    assert not any("SECRET-KEY" in line for line in logged)
+
+
+def test_error_bodies_never_reveal_the_api_key():
+    client = OpenAlexClient("ops@example.com", api_key="SECRET-KEY")
+    client.logger.disabled = True
+    client.session.request = lambda *a, **kw: FakeHTTPResponse(403, body={"message": "Invalid key SECRET-KEY"})
+
+    response = client.search_works("x")
+    assert response.status_code == 403 and response.error == "Invalid key [redacted]"

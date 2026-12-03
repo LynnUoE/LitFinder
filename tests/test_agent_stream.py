@@ -1,0 +1,408 @@
+"""
+POST /api/agent-search/stream: the agent's steps as Server-Sent Events, the shared cap on running
+agent searches, and cancellation when the client goes away.
+"""
+import json
+import threading
+import time
+
+import httpx2 as httpx
+import openai
+import pytest
+
+import api_server
+from agent import ResearchAgent
+from usage_limits import HOUR, Limit, UsageLimiter
+
+from conftest import FakeLLM, FakeOpenAlex, answer, completion, make_work, tool_call
+
+STREAM = "/api/agent-search/stream"
+SEARCH = {"query": "gnn drug discovery", "from_year": None, "to_year": None,
+          "min_citations": None, "sort": "relevance", "limit": 5}
+
+
+def script():
+    return [completion(tool_calls=[tool_call("call_1", "search_papers", SEARCH)]), answer(["W2", "W1"])]
+
+
+def make_agent(llm):
+    return ResearchAgent(llm, "test-model", FakeOpenAlex(), lambda w: {"id": w["id"], "title": w["title"]})
+
+
+@pytest.fixture
+def use_agent(monkeypatch):
+    """Serve agent searches with a ResearchAgent on a fake LLM (never a real one)"""
+    def use(llm):
+        monkeypatch.setattr(api_server, "research_agent", make_agent(llm))
+        return llm
+    return use
+
+
+@pytest.fixture
+def slots(monkeypatch):
+    """A fresh cap of 2 agent searches, so a test can check that every slot comes back"""
+    semaphore = threading.BoundedSemaphore(2)
+    monkeypatch.setattr(api_server, "agent_slots", semaphore)
+    return semaphore
+
+
+def all_free(semaphore, total=2):
+    taken = 0
+    while semaphore.acquire(blocking=False):
+        taken += 1
+    for _ in range(taken):
+        semaphore.release()
+    return taken == total
+
+
+def parse_sse(body: str):
+    """[(event, data)] from an SSE body; comments (heartbeats) are skipped"""
+    events = []
+    for block in body.split("\n\n"):
+        name, data = None, []
+        for line in block.split("\n"):
+            if line.startswith("event: "):
+                name = line[len("event: "):]
+            elif line.startswith("data: "):
+                data.append(line[len("data: "):])
+        if name is not None:
+            events.append((name, json.loads("\n".join(data))))
+    return events
+
+
+def without_timing(body):
+    body = dict(body, metadata=dict(body["metadata"]))
+    body.pop("response_time")
+    body["metadata"].pop("processing_time")
+    return body
+
+
+def test_streams_the_steps_then_the_json_body(client, use_agent, slots):
+    use_agent(FakeLLM(script()))
+    response = client.post(STREAM, json={"query": "gnn for drug discovery"})
+
+    assert response.status_code == 200
+    assert response.headers["Content-Type"] == "text/event-stream; charset=utf-8"
+    assert response.headers["Cache-Control"] == "no-cache"
+    assert response.headers["X-Accel-Buffering"] == "no"
+    assert "Connection" not in response.headers
+    body = response.get_data(as_text=True)
+    assert body.startswith(": stream opened\n\n")
+
+    events = parse_sse(body)
+    assert [name for name, _ in events] == [
+        "run_started", "step_started", "llm_finished", "tool_started", "tool_finished",
+        "step_started", "llm_finished", "result"]
+    assert events[4][1]["preview"] == ["Paper 1", "Paper 2", "Paper 3"]
+
+    # The last event is what POST /api/agent-search returns for the same run, plus run_id
+    result = events[-1][1]
+    use_agent(FakeLLM(script()))
+    plain = client.post("/api/agent-search", json={"query": "gnn for drug discovery"}).get_json()
+    assert result["status"] == "success"
+    assert set(result) == set(plain) | {"run_id"}
+    assert result["run_id"] is None
+    assert without_timing({k: v for k, v in result.items() if k != "run_id"}) == without_timing(plain)
+    assert all_free(slots)
+
+
+def test_options_reach_the_agent(client, use_agent, slots):
+    use_agent(FakeLLM([answer(["W1"])]))
+    events = parse_sse(client.post(STREAM, json={"query": "gnn", "options": {"max_steps": 99}}).get_data(as_text=True))
+    assert events[0] == ("run_started", {"model": "test-model", "max_steps": 10})
+
+
+def test_an_llm_failure_ends_with_the_error_body(client, use_agent, slots):
+    error = openai.APIConnectionError(request=httpx.Request("POST", "https://fake.test/v1/chat/completions"))
+    use_agent(FakeLLM([error]))
+    events = parse_sse(client.post(STREAM, json={"query": "gnn"}).get_data(as_text=True))
+
+    name, result = events[-1]
+    assert name == "result"
+    assert result["status"] == "error" and "LLM call failed" in result["message"]
+    assert result["agent"]["model"] == "test-model" and result["agent"]["steps"] == 1
+    assert "http_status" not in result
+    assert all_free(slots)
+
+
+def test_an_unexpected_exception_ends_with_a_generic_error(client, use_agent, slots, monkeypatch):
+    agent = make_agent(FakeLLM([]))
+
+    def broken_run(*args, **kwargs):
+        raise RuntimeError("secret internals")
+
+    monkeypatch.setattr(agent, "run", broken_run)
+    monkeypatch.setattr(api_server, "research_agent", agent)
+    body = client.post(STREAM, json={"query": "gnn"}).get_data(as_text=True)
+
+    assert parse_sse(body) == [("error", {"status": "error",
+                                          "message": "The agent stopped unexpectedly. Please try again."})]
+    assert "secret internals" not in body
+    assert all_free(slots)
+
+
+@pytest.mark.parametrize("path", [STREAM, "/api/agent-search"])
+@pytest.mark.parametrize("payload, message", [
+    ({}, "Missing query parameter"),
+    ({"query": "   "}, "Missing query parameter"),
+    ({"query": "gnn", "options": {"max_steps": True}}, "options.max_steps must be an integer"),
+    ({"query": "gnn", "options": {"max_steps": "3"}}, "options.max_steps must be an integer"),
+    ({"query": "gnn", "options": "fast"}, "options must be an object"),
+    (["gnn"], "Missing query parameter"),
+    ({"query": None}, "Missing query parameter"),
+    ({"query": 42}, "query must be text of at most 1000 characters"),
+    ({"query": [{"type": "text", "text": "gnn"}]}, "query must be text of at most 1000 characters"),
+    ({"query": "x" * 1001}, "query must be text of at most 1000 characters"),
+])
+def test_invalid_requests_are_json_400s(client, path, payload, message):
+    response = client.post(path, json=payload)
+    assert response.status_code == 400
+    assert response.get_json() == {"status": "error", "message": message}
+
+
+@pytest.mark.parametrize("path", [STREAM, "/api/agent-search"])
+def test_a_query_of_1000_characters_is_accepted(client, use_agent, slots, path):
+    llm = use_agent(FakeLLM([answer(["W1"])]))
+    query = "gnn " * 250
+    assert client.post(path, json={"query": query}).status_code == 200
+    assert llm.requests[0]["messages"][-1] == {"role": "user", "content": query}
+
+
+@pytest.mark.parametrize("path", [STREAM, "/api/agent-search"])
+def test_a_body_that_is_not_json_is_a_400(client, path):
+    response = client.post(path, data="query=gnn", content_type="application/x-www-form-urlencoded")
+    assert response.status_code == 400
+    assert response.get_json()["message"] == "Missing query parameter"
+
+
+def test_the_stream_shares_the_agent_usage_limit(client, monkeypatch):
+    limiter = UsageLimiter({"agent": Limit(1, 0)}, labels={"agent": "agent searches"})
+    monkeypatch.setattr(api_server, "usage_limiter", limiter)
+    limiter.check("agent", "127.0.0.1")  # A JSON agent search used up this client's hour
+
+    response = client.post(STREAM, json={"query": "gnn"}, environ_base={"REMOTE_ADDR": "127.0.0.1"})
+    assert response.status_code == 429
+    assert response.is_json
+    assert response.headers["Retry-After"] == str(HOUR)
+    body = response.get_json()
+    assert body["code"] == "rate_limited" and body["retry_after"] == HOUR
+
+
+@pytest.mark.parametrize("path", [STREAM, "/api/agent-search"])
+def test_busy_when_every_agent_slot_is_taken(client, use_agent, monkeypatch, path):
+    llm = use_agent(FakeLLM(script()))
+    full = threading.BoundedSemaphore(1)
+    full.acquire()
+    monkeypatch.setattr(api_server, "agent_slots", full)
+
+    response = client.post(path, json={"query": "gnn"})
+    assert response.status_code == 503
+    assert response.headers["Retry-After"] == "30"
+    assert response.get_json() == {
+        "status": "error", "code": "busy", "retry_after": 30,
+        "message": "Too many agent searches are running right now. Please try again in a minute."}
+    assert llm.requests == []
+
+
+def test_the_json_endpoint_gives_its_slot_back(client, use_agent, slots):
+    use_agent(FakeLLM(script()))
+    assert client.post("/api/agent-search", json={"query": "gnn"}).status_code == 200
+    use_agent(FakeLLM([RuntimeError("boom")]))
+    assert client.post("/api/agent-search", json={"query": "gnn"}).status_code == 500
+    assert all_free(slots)
+
+
+def stats_change(before):
+    return {key: api_server.request_stats[key] - before[key]
+            for key in ("total_requests", "successful_requests", "failed_requests")}
+
+
+def test_no_slot_leaks_when_the_agent_cannot_be_built(client, slots, monkeypatch):
+    def broken():
+        raise RuntimeError("bad configuration")
+
+    monkeypatch.setattr(api_server, "get_research_agent", broken)
+    before = dict(api_server.request_stats)
+    response = client.post(STREAM, json={"query": "gnn"})
+    assert response.status_code == 500
+    assert response.is_json
+    assert all_free(slots)
+    assert stats_change(before) == {"total_requests": 1, "successful_requests": 0, "failed_requests": 1}
+
+
+def test_no_slot_leaks_when_the_worker_cannot_start(client, use_agent, slots, monkeypatch):
+    llm = use_agent(FakeLLM(script()))
+
+    def cannot_start(self):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(threading.Thread, "start", cannot_start)
+    before = dict(api_server.request_stats)
+    response = client.post(STREAM, json={"query": "gnn"})
+    monkeypatch.undo()
+
+    assert response.status_code == 500
+    assert response.is_json
+    assert llm.requests == []
+    assert all_free(slots)
+    assert stats_change(before) == {"total_requests": 1, "successful_requests": 0, "failed_requests": 1}
+
+
+def test_parallel_tool_calls_stream_before_the_result(client, use_agent, slots):
+    queries = ["gnn drug discovery", "molecular property prediction", "graph transformers"]
+    calls = [tool_call(f"call_{n}", "search_papers", dict(SEARCH, query=q)) for n, q in enumerate(queries, 1)]
+    use_agent(FakeLLM([completion(tool_calls=calls), answer(["W1"])]))
+    events = parse_sse(client.post(STREAM, json={"query": "gnn"}).get_data(as_text=True))
+    names = [name for name, _ in events]
+
+    assert names[:3] == ["run_started", "step_started", "llm_finished"]
+    assert events[2][1]["tool_calls"] == 3
+    tool_events = events[3:9]
+    assert sorted(name for name, _ in tool_events) == ["tool_finished"] * 3 + ["tool_started"] * 3
+    for call_id in ("call_1", "call_2", "call_3"):
+        started, finished = [i for i, (_, data) in enumerate(tool_events) if data["call_id"] == call_id]
+        assert tool_events[started][0] == "tool_started" and tool_events[finished][0] == "tool_finished"
+    assert names[9:] == ["step_started", "llm_finished", "result"]
+    # The trace in the result keeps the order the model asked for the calls in
+    assert [entry["arguments"]["query"] for entry in events[-1][1]["agent"]["trace"]] == queries
+    assert all_free(slots)
+
+
+class BrokenOpenAlex(FakeOpenAlex):
+    def search_works(self, query="", **kwargs):
+        raise RuntimeError("upstream internals")
+
+
+def test_an_exception_after_some_events_still_ends_with_the_error(client, slots, monkeypatch):
+    agent = ResearchAgent(FakeLLM(script()), "test-model", BrokenOpenAlex(),
+                          lambda w: {"id": w["id"], "title": w["title"]})
+    monkeypatch.setattr(api_server, "research_agent", agent)
+    body = client.post(STREAM, json={"query": "gnn"}).get_data(as_text=True)
+
+    assert parse_sse(body) == [
+        ("run_started", {"model": "test-model", "max_steps": 6}),
+        ("step_started", {"step": 1, "final": False}),
+        ("llm_finished", {"step": 1, "tool_calls": 1,
+                          "usage": {"prompt_tokens": 100, "completion_tokens": 20, "llm_calls": 1}}),
+        ("tool_started", {"step": 1, "call_id": "call_1", "tool": "search_papers", "arguments": SEARCH}),
+        ("error", api_server.AGENT_STREAM_ERROR),
+    ]
+    assert "upstream internals" not in body
+    assert all_free(slots)
+
+
+def test_text_that_utf8_cannot_encode_still_reaches_the_client(client, slots, monkeypatch):
+    # Python's JSON decoder (and so requests' .json()) turns an unpaired \ud835 escape from OpenAlex
+    # into a lone surrogate. The stream sends ASCII-only JSON, so it still encodes.
+    broken = json.loads('"Broken \\ud835 name"')
+    works = [make_work(1), make_work(2, title=json.loads('"Broken \\ud835 title"')), make_work(3)]
+    works[0]["authorships"].append({"author": {"display_name": broken}})
+
+    def use_agent():
+        monkeypatch.setattr(api_server, "research_agent", ResearchAgent(
+            FakeLLM(script()), "test-model", FakeOpenAlex(works),
+            lambda w: {"id": w["id"], "title": w["title"],
+                       "authors": [a["author"]["display_name"] for a in w["authorships"]]}))
+
+    use_agent()
+    body = client.post(STREAM, json={"query": "gnn"}).get_data(as_text=True)
+    assert body.isascii()
+    events = parse_sse(body)
+    assert events[4][1]["preview"][1] == works[1]["title"]
+    name, result = events[-1]
+    assert name == "result" and result["status"] == "success"
+
+    use_agent()
+    plain = client.post("/api/agent-search", json={"query": "gnn"}).get_json()
+    assert result["results"] == plain["results"]
+    assert broken in result["results"][0]["authors"]  # W1's (W2 is dropped: the answer names it "Paper 2")
+    assert all_free(slots)
+
+
+def test_an_event_that_cannot_be_serialised_ends_the_stream_with_the_error(client, slots, monkeypatch):
+    agent = make_agent(FakeLLM([]))
+
+    def odd_run(query, max_steps=None, *, on_event=None, should_stop=None):
+        on_event("run_started", {("not", "a", "string"): 1})
+        return {"status": "error", "message": "Cancelled", "http_status": 502}
+
+    monkeypatch.setattr(agent, "run", odd_run)
+    monkeypatch.setattr(api_server, "research_agent", agent)
+    body = client.post(STREAM, json={"query": "gnn"}).get_data(as_text=True)
+    for worker in [t for t in threading.enumerate() if t.name == "agent-stream"]:
+        worker.join(timeout=5)
+
+    assert parse_sse(body) == [("error", api_server.AGENT_STREAM_ERROR)]
+    assert all_free(slots)
+
+
+def test_openalex_failures_never_reveal_the_api_key(client, slots, monkeypatch):
+    import requests
+    from urllib.parse import urlencode
+    from openalex_client import OpenAlexClient
+
+    def unreachable(method, url, params=None, timeout=None):
+        raise requests.exceptions.ConnectionError(
+            f"Max retries exceeded with url: /works?{urlencode(params)} (Caused by NewConnectionError())")
+
+    openalex = OpenAlexClient("ops@example.com", api_key="SECRET-KEY", max_retries=1, rate_limit_delay=0)
+    openalex.session.request = unreachable
+    monkeypatch.setattr(api_server, "research_agent", ResearchAgent(
+        FakeLLM([completion(tool_calls=[tool_call("call_1", "search_papers", SEARCH)]), answer([])]),
+        "test-model", openalex, lambda w: {"id": w["id"], "title": w["title"]}))
+    body = client.post(STREAM, json={"query": "gnn"}).get_data(as_text=True)
+
+    finished, = [data for name, data in parse_sse(body) if name == "tool_finished"]
+    assert finished["result"] == "error: OpenAlex search failed: Request to OpenAlex failed (ConnectionError)"
+    assert finished["preview"] == []
+    assert parse_sse(body)[-1][0] == "result"
+    assert "SECRET-KEY" not in body and "example.com" not in body
+
+
+class SlowLLM(FakeLLM):
+    """A FakeLLM whose every call takes `delay` seconds"""
+
+    def __init__(self, responses, delay):
+        super().__init__(responses)
+        self.delay = delay
+
+    def _create(self, **kwargs):
+        time.sleep(self.delay)
+        return super()._create(**kwargs)
+
+
+def test_heartbeats_keep_a_quiet_stream_open(client, use_agent, slots, monkeypatch):
+    monkeypatch.setattr(api_server, "STREAM_HEARTBEAT_SECONDS", 0.01)
+    use_agent(SlowLLM(script(), delay=0.05))
+    body = client.post(STREAM, json={"query": "gnn"}).get_data(as_text=True)
+
+    assert ": ping\n\n" in body
+    assert parse_sse(body)[-1][0] == "result"
+
+
+class GatedLLM(FakeLLM):
+    """A FakeLLM whose first call waits until the test opens the gate"""
+
+    def __init__(self, responses):
+        super().__init__(responses)
+        self.gate = threading.Event()
+
+    def _create(self, **kwargs):
+        self.gate.wait(timeout=5)
+        return super()._create(**kwargs)
+
+
+def test_a_client_that_goes_away_stops_the_agent(client, use_agent, slots):
+    # Without the disconnect, the run would make a second LLM call
+    llm = use_agent(GatedLLM(script()))
+    response = client.post(STREAM, json={"query": "gnn"}, buffered=False)
+    assert next(iter(response.response)) == b": stream opened\n\n"
+    worker, = [t for t in threading.enumerate() if t.name == "agent-stream"]
+
+    response.close()  # What the server does when a write to the client fails
+    llm.gate.set()
+    worker.join(timeout=5)
+
+    assert not worker.is_alive()
+    assert len(llm.requests) == 1
+    assert all_free(slots)

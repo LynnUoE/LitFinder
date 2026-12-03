@@ -56,7 +56,7 @@ Set in `backend/.env` as `LIMIT_<NAME>=<per client per hour>,<per UTC day>`; `0`
 | Endpoints | Setting | Default | Cost of one request |
 |---|---|---|---|
 | `/api/search` and the other pipeline searches | `LIMIT_SEARCH` | 20 / hour, 300 / day | ~US$0.0014 |
-| `/api/agent-search` | `LIMIT_AGENT` | 10 / hour, 100 / day | ~US$0.003-0.008 |
+| `/api/agent-search` and `/api/agent-search/stream` | `LIMIT_AGENT` | 10 / hour, 100 / day | ~US$0.003-0.008 |
 | `/api/publication/<id>/analyze` | `LIMIT_ANALYZE` | 10 / hour, 50 / day | one `LLM_MODEL` call |
 | `/api/publication/<id>` | `LIMIT_DETAILS` | 60 / hour, 1000 / day | ~US$0.0001 |
 

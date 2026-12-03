@@ -4,8 +4,10 @@ import logging
 import os
 import posixpath
 import json
+import queue
+import threading
 from datetime import datetime
-from typing import Dict, List, Any, Optional
+from typing import Dict, List, Any, Optional, Tuple
 import time
 
 # Import custom modules
@@ -104,6 +106,7 @@ LIMITED_ENDPOINTS = {
     'interdisciplinary_search': 'search',
     'process_query': 'search',
     'agent_search': 'agent',
+    'agent_search_stream': 'agent',
     'analyze_publication': 'analyze',
     'get_publication_details': 'details',
 }
@@ -196,6 +199,80 @@ request_stats = {
     'failed_requests': 0,
     'average_response_time': 0
 }
+# The agent routes update request_stats from several threads (a stream's worker thread among them)
+stats_lock = threading.Lock()
+
+# Agent streams send a comment after this many seconds without an event, so proxies and
+# browsers keep the connection open while an LLM call runs
+STREAM_HEARTBEAT_SECONDS = 15
+# Agent searches running at once, streamed or not. Each holds a gunicorn thread (16 in the
+# Dockerfile), so the rest stay free for pages, other API calls and the health check.
+MAX_CONCURRENT_AGENT_RUNS = 6
+agent_slots = threading.BoundedSemaphore(MAX_CONCURRENT_AGENT_RUNS)
+# Longest agent search query, the same limit as the web app's search box
+MAX_AGENT_QUERY_CHARS = 1000
+# The last event of an agent stream that failed unexpectedly; the exception text goes to the log only
+AGENT_STREAM_ERROR = {'status': 'error', 'message': 'The agent stopped unexpectedly. Please try again.'}
+
+
+def count_result(success: bool, elapsed: float) -> None:
+    """Record a finished agent search in request_stats"""
+    with stats_lock:
+        request_stats['successful_requests' if success else 'failed_requests'] += 1
+        total = max(request_stats['total_requests'], 1)
+        request_stats['average_response_time'] = (
+            (request_stats['average_response_time'] * (total - 1) + elapsed) / total)
+
+
+def busy_response():
+    """503 when every agent slot is taken; the client may try again shortly"""
+    with stats_lock:
+        request_stats['failed_requests'] += 1
+    response = jsonify({
+        'status': 'error',
+        'code': 'busy',
+        'retry_after': 30,
+        'message': 'Too many agent searches are running right now. Please try again in a minute.'
+    })
+    response.status_code = 503
+    response.headers['Retry-After'] = '30'
+    return response
+
+
+def parse_agent_request(data: Any) -> Tuple[Optional[str], Optional[int], Optional[Any]]:
+    """
+    Validate an agent search request body (shared by the JSON and the streaming endpoint).
+    Returns (query, max_steps, None), or (None, None, error_response) for a 400.
+    """
+    def invalid(message: str):
+        with stats_lock:
+            request_stats['failed_requests'] += 1
+        return None, None, (jsonify({'status': 'error', 'message': message}), 400)
+
+    query = data.get('query') if isinstance(data, dict) else None
+    if query is None or (isinstance(query, str) and not query.strip()):
+        return invalid('Missing query parameter')
+    # Every LLM step resends the query, so its length bounds what one counted search can cost
+    if not isinstance(query, str) or len(query) > MAX_AGENT_QUERY_CHARS:
+        return invalid(f'query must be text of at most {MAX_AGENT_QUERY_CHARS} characters')
+    options = data.get('options') or {}
+    if not isinstance(options, dict):
+        return invalid('options must be an object')
+    max_steps = options.get('max_steps')
+    if max_steps is not None and (not isinstance(max_steps, int) or isinstance(max_steps, bool)):
+        return invalid('options.max_steps must be an integer')
+    return query, max_steps, None
+
+
+def log_agent_result(query: Any, result: Dict) -> None:
+    if result['status'] == 'success':
+        agent = result['agent']
+        logger.info(
+            f"Agent search successful: '{str(query)[:50]}...' - {len(result['results'])} results, "
+            f"{agent['usage']['llm_calls']} LLM calls, {len(agent['trace'])} tool calls"
+        )
+    else:
+        logger.error(f"Agent search failed: '{str(query)[:50]}...' - {result.get('message')}")
 
 # Sent with the React app's HTML shell. Scripts come only from this origin; styles and fonts also
 # from the Font Awesome and Google Fonts CDNs; images also from GitHub's and Google's avatar hosts.
@@ -641,60 +718,119 @@ def agent_search():
     Agentic literature search: the LLM chooses which search tools to call
     
     Expects JSON with:
-    - query: Natural language query describing research interests
+    - query: Natural language query describing research interests (at most 1000 characters)
     - options.max_steps: Optional cap on LLM calls (2-10)
     """
     start_time = time.time()
-    request_stats['total_requests'] += 1
-    
+    with stats_lock:
+        request_stats['total_requests'] += 1
+    query, max_steps, error = parse_agent_request(request.get_json(silent=True))
+    if error:
+        return error
+
+    slots = agent_slots
+    if not slots.acquire(blocking=False):
+        return busy_response()
     try:
-        data = request.json
-        if not data or not str(data.get('query', '')).strip():
-            request_stats['failed_requests'] += 1
-            return jsonify({
-                'status': 'error',
-                'message': 'Missing query parameter'
-            }), 400
-        
-        query = data['query']
-        options = data.get('options') or {}
-        max_steps = options.get('max_steps')
-        if max_steps is not None and (not isinstance(max_steps, int) or isinstance(max_steps, bool)):
-            request_stats['failed_requests'] += 1
-            return jsonify({
-                'status': 'error',
-                'message': 'options.max_steps must be an integer'
-            }), 400
-        
         result = get_research_agent().run(query, max_steps=max_steps)
-        
-        if result['status'] == 'success':
-            agent = result['agent']
-            logger.info(
-                f"Agent search successful: '{query[:50]}...' - {len(result['results'])} results, "
-                f"{agent['usage']['llm_calls']} LLM calls, {len(agent['trace'])} tool calls"
-            )
-            request_stats['successful_requests'] += 1
-        else:
-            logger.error(f"Agent search failed: '{query[:50]}...' - {result.get('message')}")
-            request_stats['failed_requests'] += 1
-        
+        log_agent_result(query, result)
         elapsed_time = time.time() - start_time
-        request_stats['average_response_time'] = (
-            (request_stats['average_response_time'] * (request_stats['total_requests'] - 1) + elapsed_time) / 
-            request_stats['total_requests']
-        )
+        count_result(result['status'] == 'success', elapsed_time)
         result['response_time'] = elapsed_time
-        
         return result_response(result)
-        
+
     except Exception as e:
         logger.exception(f"Error processing agent search request: {str(e)}")
-        request_stats['failed_requests'] += 1
+        count_result(False, time.time() - start_time)
         return jsonify({
             'status': 'error',
             'message': f'An error occurred while processing your request: {str(e)}'
         }), 500
+    finally:
+        slots.release()
+
+@app.route('/api/agent-search/stream', methods=['POST'])
+def agent_search_stream():
+    """
+    Agent search that streams its steps as Server-Sent Events
+
+    Takes the same JSON as /api/agent-search. Before the stream starts, errors are JSON (400,
+    429, 503 busy). The stream sends run_started, step_started, llm_finished, tool_started and
+    tool_finished events as the agent works, and ends with a result event carrying the body
+    /api/agent-search would return (or an error event if the run failed unexpectedly).
+    When the client goes away, the agent stops before its next LLM call.
+    """
+    start_time = time.time()
+    with stats_lock:
+        request_stats['total_requests'] += 1
+    query, max_steps, error = parse_agent_request(request.get_json(silent=True))
+    if error:
+        return error
+    try:
+        agent = get_research_agent()  # Before taking a slot, so a failure here can't leak one
+    except Exception:
+        count_result(False, time.time() - start_time)
+        raise  # The generic JSON 500
+    slots = agent_slots  # Release the semaphore we acquired, even if a test replaces the global
+    if not slots.acquire(blocking=False):
+        return busy_response()
+    events: queue.Queue = queue.Queue()
+    stop = threading.Event()
+
+    def work():
+        # Runs on its own thread, outside the request context: it uses only what it captured
+        try:
+            result = agent.run(query, max_steps=max_steps, on_event=lambda name, data: events.put((name, data)),
+                               should_stop=stop.is_set)
+            log_agent_result(query, result)
+            result.pop('http_status', None)
+            result['response_time'] = time.time() - start_time
+            result['run_id'] = None
+            count_result(result['status'] == 'success', result['response_time'])
+            events.put(('result', result))
+        except Exception:
+            logger.exception("Agent stream failed")
+            count_result(False, time.time() - start_time)
+            events.put(('error', AGENT_STREAM_ERROR))
+        finally:
+            slots.release()
+            events.put(None)
+
+    try:
+        threading.Thread(target=work, name='agent-stream', daemon=True).start()
+    except BaseException:
+        slots.release()
+        count_result(False, time.time() - start_time)
+        raise
+
+    def stream():
+        try:
+            yield ': stream opened\n\n'  # Sends the headers to the client at once
+            while True:
+                try:
+                    item = events.get(timeout=STREAM_HEARTBEAT_SECONDS)
+                except queue.Empty:
+                    yield ': ping\n\n'
+                    continue
+                if item is None:
+                    return
+                name, payload = item
+                try:
+                    # ASCII-only JSON always encodes, even when upstream data holds a lone surrogate
+                    data = json.dumps(payload, default=str)
+                except Exception:
+                    # result or error must still be the last event
+                    logger.exception(f"Could not serialise the agent stream's {name} event")
+                    yield f"event: error\ndata: {json.dumps(AGENT_STREAM_ERROR)}\n\n"
+                    return
+                yield f"event: {name}\ndata: {data}\n\n"
+        finally:
+            # The run finished, or the client went away (the server closes the generator when
+            # a write fails): either way the agent stops before its next LLM call
+            stop.set()
+
+    return Response(stream(), mimetype='text/event-stream',
+                    headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'})
 
 @app.route('/api/process-query', methods=['POST'])
 def process_query():

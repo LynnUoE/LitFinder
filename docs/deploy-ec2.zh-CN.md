@@ -56,7 +56,7 @@
 | 接口 | 配置项 | 默认值 | 单次费用 |
 |---|---|---|---|
 | `/api/search` 及其他流水线检索 | `LIMIT_SEARCH` | 每小时 20 次，每天 300 次 | 约 0.0014 美元 |
-| `/api/agent-search` | `LIMIT_AGENT` | 每小时 10 次，每天 100 次 | 约 0.003–0.008 美元 |
+| `/api/agent-search` 和 `/api/agent-search/stream` | `LIMIT_AGENT` | 每小时 10 次，每天 100 次 | 约 0.003–0.008 美元 |
 | `/api/publication/<id>/analyze` | `LIMIT_ANALYZE` | 每小时 10 次，每天 50 次 | 一次 `LLM_MODEL` 调用 |
 | `/api/publication/<id>` | `LIMIT_DETAILS` | 每小时 60 次，每天 1000 次 | 约 0.0001 美元 |
 

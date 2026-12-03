@@ -36,5 +36,8 @@ RUN useradd --create-home litfinder && chown -R litfinder /opt/huggingface
 USER litfinder
 
 EXPOSE 5001 8000
-# Secrets and settings come from the environment (see docker-compose.yml), never the image
-CMD ["gunicorn", "--chdir", "backend", "--threads", "8", "--timeout", "180", "--bind", "0.0.0.0:5001", "wsgi:app"]
+# Secrets and settings come from the environment (see docker-compose.yml), never the image.
+# One process, because the usage limits are kept in memory. Each agent search holds a thread
+# for its whole run (at most 6 at once), so 16 threads leave room for everything else, and
+# a deploy gives running searches 30 s to finish.
+CMD ["gunicorn", "--chdir", "backend", "--threads", "16", "--timeout", "180", "--graceful-timeout", "30", "--bind", "0.0.0.0:5001", "wsgi:app"]

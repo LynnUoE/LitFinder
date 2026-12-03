@@ -9,6 +9,10 @@ Loop:
   3. Otherwise its reply is the final AgentAnswer. On the last allowed step we
      set tool_choice="none" so the model has to answer with what it has.
 
+run() can report its progress as it goes: on_event receives run_started, step_started,
+llm_finished, tool_started and tool_finished events (the API streams them to the client),
+and should_stop lets the caller cancel the run before its next LLM call.
+
 The final answer may only cite papers/authors that tools actually returned;
 anything else is dropped and reported in the trace. Each paper also carries
 its title, which must match the ID: a reason written for one paper but
@@ -30,6 +34,12 @@ from retrieval import Reranker, title_key
 from tools import ToolExecutor, tool_result_json
 
 logger = logging.getLogger("ResearchAgent")
+
+# on_event(name, data): progress events, also called from the tool threads
+EventHandler = Callable[[str, Dict], None]
+
+# Longest preview string in a tool_finished event
+PREVIEW_CHARS = 160
 
 SYSTEM_PROMPT = """You are a research assistant that finds academic literature using tools backed by OpenAlex.
 
@@ -98,7 +108,28 @@ class ResearchAgent:
         self.max_parallel_tools = max_parallel_tools
         self.reranker = reranker
 
-    def run(self, query: str, max_steps: Optional[int] = None) -> Dict:
+    def run(self, query: str, max_steps: Optional[int] = None, *,
+            on_event: Optional[EventHandler] = None,
+            should_stop: Optional[Callable[[], bool]] = None) -> Dict:
+        """
+        Args:
+            query: The user's request
+            max_steps: Maximum number of LLM calls (clamped to 2-10); None uses the default
+            on_event: Called as on_event(name, data) with progress events, also from the tool
+                threads, so it must be thread-safe. Exceptions it raises are logged and ignored.
+            should_stop: Checked before every LLM call; when it returns True the run ends with
+                the error "Cancelled".
+
+        Returns the same dict whether or not on_event is given.
+        """
+        def emit(name: str, data: Dict) -> None:
+            if on_event is None:
+                return
+            try:
+                on_event(name, data)
+            except Exception:
+                logger.exception(f"Agent event handler failed on {name}")
+
         start = time.time()
         max_steps = max(2, min(max_steps or self.max_steps, 10))
         executor = ToolExecutor(self.openalex_client, reranker=self.reranker)
@@ -113,8 +144,12 @@ class ResearchAgent:
             return {"model": self.model, "steps": steps, "trace": trace, "usage": usage}
 
         answer: Optional[AgentAnswer] = None
+        emit("run_started", {"model": self.model, "max_steps": max_steps})
         for step in range(1, max_steps + 1):
+            if should_stop is not None and should_stop():
+                return self._error(query, "Cancelled", agent_meta(step - 1), start)
             is_last_step = step == max_steps
+            emit("step_started", {"step": step, "final": is_last_step})
             try:
                 response = create_with_schema(
                     self.llm, self.model, messages, AgentAnswer,
@@ -131,7 +166,11 @@ class ResearchAgent:
                 usage["completion_tokens"] += response.usage.completion_tokens
 
             message = response.choices[0].message
-            if message.tool_calls and not is_last_step:
+            wants_tools = bool(message.tool_calls) and not is_last_step
+            # A fresh copy of the running totals: the event is serialised later, on another thread
+            emit("llm_finished", {"step": step, "tool_calls": len(message.tool_calls) if wants_tools else 0,
+                                  "usage": dict(usage)})
+            if wants_tools:
                 messages.append({
                     "role": "assistant",
                     "content": message.content,
@@ -142,7 +181,7 @@ class ResearchAgent:
                     ],
                 })
                 # The API requires one role="tool" message per tool_call_id, in any order
-                for call, result, duration in self._run_tool_calls(executor, message.tool_calls):
+                for call, result, duration in self._run_tool_calls(executor, message.tool_calls, step, emit):
                     messages.append({"role": "tool", "tool_call_id": call.id, "content": tool_result_json(result)})
                     trace.append(self._trace_entry(step, call, result, duration))
                 continue
@@ -158,12 +197,24 @@ class ResearchAgent:
 
     # -- helpers -------------------------------------------------------------
 
-    def _run_tool_calls(self, executor: ToolExecutor, calls) -> List:
-        """Run a turn's tool calls concurrently; returns (call, result, duration_ms) in call order."""
+    def _run_tool_calls(self, executor: ToolExecutor, calls, step: int = 0,
+                        emit: Optional[EventHandler] = None) -> List:
+        """
+        Run a turn's tool calls concurrently; returns (call, result, duration_ms) in call order.
+        tool_started and tool_finished events are emitted from the threads that run the calls,
+        so tool_finished events arrive in the order the calls finish.
+        """
+        emit = emit or (lambda name, data: None)
+
         def run_one(call):
+            emit("tool_started", {"step": step, "call_id": call.id, "tool": call.function.name,
+                                  "arguments": self._parse_arguments(call)})
             t = time.time()
             result = executor.execute(call.function.name, call.function.arguments)
-            return call, result, int((time.time() - t) * 1000)
+            duration = int((time.time() - t) * 1000)
+            emit("tool_finished", {**self._trace_entry(step, call, result, duration),
+                                   "call_id": call.id, "preview": self._preview(result)})
+            return call, result, duration
 
         if len(calls) == 1:
             return [run_one(calls[0])]
@@ -171,11 +222,16 @@ class ResearchAgent:
             return list(pool.map(run_one, calls))
 
     @staticmethod
-    def _trace_entry(step: int, call, result: Dict, duration_ms: int) -> Dict:
+    def _parse_arguments(call):
+        """A tool call's arguments as JSON, or the raw string if they don't parse"""
         try:
-            arguments = json.loads(call.function.arguments)
+            return json.loads(call.function.arguments)
         except (json.JSONDecodeError, TypeError):
-            arguments = call.function.arguments
+            return call.function.arguments
+
+    @classmethod
+    def _trace_entry(cls, step: int, call, result: Dict, duration_ms: int) -> Dict:
+        arguments = cls._parse_arguments(call)
         if "error" in result:
             summary = f"error: {result['error']}"
         elif "papers" in result:
@@ -188,6 +244,22 @@ class ResearchAgent:
             summary = "ok"
         return {"step": step, "tool": call.function.name, "arguments": arguments,
                 "result": summary, "duration_ms": duration_ms}
+
+    @staticmethod
+    def _preview(result: Dict, limit: int = 3) -> List[str]:
+        """Up to `limit` titles or names a tool returned, for showing progress; [] on an error"""
+        if "error" in result:
+            items = []
+        elif "papers" in result:
+            items = [p.get("title") or p.get("paper_id") for p in result["papers"][:limit]]
+        elif "paper_id" in result:  # get_paper, as in _trace_entry
+            items = [result.get("title") or result["paper_id"]]
+        elif "authors" in result:
+            items = [a.get("name") or a.get("author_id") for a in result["authors"][:limit]]
+        else:
+            items = []
+        texts = [str(item) for item in items if item]
+        return [t if len(t) <= PREVIEW_CHARS else t[:PREVIEW_CHARS - 1].rstrip() + "…" for t in texts]
 
     @staticmethod
     def _match_title(paper: SelectedPaper, executor: ToolExecutor) -> Optional[str]:

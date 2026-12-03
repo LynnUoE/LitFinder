@@ -2,7 +2,9 @@
 # SITE_ADDRESS and MCP_TOKEN come from deploy/.env. Caddy gets and renews the
 # certificate for SITE_ADDRESS by itself.
 {$SITE_ADDRESS} {
-	encode zstd gzip
+	# Compress everything except the agent's event stream, which must reach the browser event by event
+	@compressible not path /api/agent-search/stream
+	encode @compressible zstd gzip
 
 	# The MCP endpoint has no per-client limits and spends the OpenAlex budget, so it needs the token
 	@mcp path /mcp /mcp/*
