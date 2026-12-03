@@ -26,7 +26,7 @@ flowchart LR
         Tools["tools.py<br/>search_papers, get_paper<br/>search_authors, get_author_papers"]
     end
     UI[Web 界面] -->|/api/search| Pipeline
-    UI -->|/api/agent-search| Agent
+    UI -->|/api/agent-search/stream| Agent
     Host["MCP 宿主<br/>(Claude Code / Desktop)"] -->|stdio 或 HTTP| MCP
     Pipeline --> Searcher
     Agent --> Tools
@@ -55,7 +55,7 @@ cp backend/.env.example backend/.env     # 然后填入你的 key
 python backend/api_server.py
 ```
 
-打开 http://localhost:5001 ，用自然语言描述你要找的内容；把搜索框从 **Search** 切换到 **Agent** 即可体验 Agent 检索。Flask 同时提供构建好的前端（`web/dist`）和 API，本地运行不需要其他服务器。开发界面时，在 Flask 服务器之外再运行 `npm --prefix web run dev`，然后打开 http://localhost:5173 ：每次修改都会自动刷新，`/api` 请求会被代理到 Flask。
+打开 http://localhost:5001 ，用自然语言描述你要找的内容；把搜索框从 **Search** 切换到 **Agent** 即可体验 Agent 检索。Flask 同时提供构建好的前端（`web/dist`）和 API，本地运行不需要其他服务器。开发界面时，在 Flask 服务器之外再运行 `npm --prefix web run dev`，然后打开 http://localhost:5173 ：每次修改都会自动刷新，`/api` 请求会被代理到 http://127.0.0.1:5001 上的 Flask。要使用本机其他端口上的后端，设置 `API_TARGET`，例如 `API_TARGET=http://127.0.0.1:5002 npm --prefix web run dev`。
 
 ### 配置
 
@@ -262,7 +262,7 @@ event: result
 data: {"status": "success", "original_query": "graph neural networks for drug discovery", "summary": "I found several relevant papers ...", "results": [...], "run_id": null, ...}
 ```
 
-Web 界面会显示 Agent 的总结、每条结果的"Why it's here"推荐理由、推荐的研究者，以及工具调用记录和 token 用量。
+Web 界面通过 `POST /api/agent-search/stream` 逐步显示执行过程：每次工具调用开始和结束时立即出现，并显示它找到的内容，以及累计的 LLM 调用次数和 token 用量。最后一个事件与 `POST /api/agent-search` 返回的 JSON 相同，页面据此显示 Agent 的总结、每条结果的"Why it's here"推荐理由、推荐的研究者，以及工具调用记录和 token 用量。点击 Cancel 或关闭页面后，Agent 会在下一次 LLM 调用之前停止。运行失败时，错误提示下方仍可查看它已经完成的步骤。
 
 ## MCP Server
 
@@ -340,14 +340,14 @@ pytest                      # 后端
 npm --prefix web test       # 前端（先运行 npm --prefix web ci）
 ```
 
-205 个后端测试离线运行，大约 1 秒完成，用假的 LLM、OpenAlex 和 reranker 客户端替代真实服务。测试不使用 `backend/.env` 里的 LLM 和 OpenAlex key，并把 LLM 指向本机一个没有服务监听的端口，因此不会花费 API 额度。194 个前端测试（Vitest 和 React Testing Library）在 jsdom 中运行，`fetch` 被替换成测试桩，大约 4 秒完成。覆盖范围：
+205 个后端测试离线运行，大约 1 秒完成，用假的 LLM、OpenAlex 和 reranker 客户端替代真实服务。测试不使用 `backend/.env` 里的 LLM 和 OpenAlex key，并把 LLM 指向本机一个没有服务监听的端口，因此不会花费 API 额度。247 个前端测试（Vitest 和 React Testing Library）在 jsdom 中运行，`fetch` 被替换成测试桩，大约 5 秒完成。覆盖范围：
 
 - 检索：语义搜索、关键词检索式融合、重复论文合并、过滤条件、重排、引用先验、引文扩展、各策略的默认配置、OpenAlex 额度用尽和请求超时、不暴露 API key 的 OpenAlex 请求错误
 - 评测指标
 - 健康检查中的 API key 检查：缓存、key 被拒绝、无法判断的情况
 - API 路由：对不存在的 `/api` 路径发 GET 请求返回 JSON `404`，`405` 响应带 `Allow` 头，每个花费 API 额度的接口都有用量限制
 - 前端页面的提供：前端路由以及其他解析到 `index.html` 的地址都返回带 Content-Security-Policy 的 HTML 外壳，带哈希的静态资源长期缓存，缺失的文件返回 `404`，`.html` 页面地址以 `301` 重定向并保留查询参数
-- Web 应用：格式化和引用导出、URL 参数、浏览器存储、API 客户端、搜索框（包括输入法输入）、滚动位置恢复，以及首页、结果页、论文页和收藏页
+- Web 应用：格式化和引用导出、URL 参数、浏览器存储、API 客户端、读取 Agent 事件流（帧和字符被拆到不同数据块时）、搜索框（包括输入法输入）、滚动位置恢复、实时的 Agent 执行时间线，以及首页、结果页、论文页和收藏页
 - 工具 schema 和参数校验
 - Agent 循环：`tool_call_id` 对应关系、并行调用、编造的 ID、强制最后一步作答、API 出错
 - Agent 事件流：事件顺序、并行工具调用发出的事件、最终结果不变、无论哪里出错都以 `result` 或 `error` 事件结束、心跳、客户端断开后停止、同时运行的 Agent 检索数量上限

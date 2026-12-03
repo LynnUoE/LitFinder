@@ -178,3 +178,31 @@ export function sse(frames: string[], options: SseOptions = {}): Response {
   })
   return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
 }
+
+/**
+ * A 200 text/event-stream response the test feeds as it goes: send() writes raw frame text (see
+ * frame()), end() closes the body and fail() breaks it, like a dropped connection. `cancelled`
+ * turns true once the client cancels the body or aborts the request.
+ */
+export function liveSse() {
+  const encoder = new TextEncoder()
+  let source!: ReadableStreamDefaultController<Uint8Array>
+  let cancelled = false
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      source = controller
+    },
+    cancel() {
+      cancelled = true
+    },
+  })
+  return {
+    response: new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }),
+    send: (...frames: string[]) => frames.forEach((text) => source.enqueue(encoder.encode(text))),
+    end: () => source.close(),
+    fail: () => source.error(new TypeError('network error')),
+    get cancelled() {
+      return cancelled
+    },
+  }
+}

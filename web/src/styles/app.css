@@ -527,3 +527,48 @@ h1, h2, h3, h4 { line-height: 1.25; margin: 0 0 0.5em; }
 
 /* Focus moved there by script when results arrive marks the place, like a heading: no ring */
 #results-count:focus-visible, .agent-card h2[tabindex="-1"]:focus-visible { outline: none; }
+/* Scrolled to when a fresh answer would start above the screen: clear of the sticky header */
+#results-count, .agent-card h2 { scroll-margin-top: 76px; }
+
+/* The agent's live timeline: a row per step, and the step's tool calls under it. In the progress
+   card it takes a row of its own, under the title and Cancel, lined up with the title */
+.loading-card.agent-progress { flex-wrap: wrap; row-gap: 0; }
+/* A long model id wraps inside the meta line instead of pushing Cancel onto a row of its own */
+.agent-progress .loading-text { min-width: 0; }
+.agent-progress .loading-text p { overflow-wrap: anywhere; }
+.agent-progress > .agent-timeline { flex: 0 0 100%; min-width: 0; padding-left: 44px; }
+.agent-timeline > li { display: block; }
+.agent-timeline .timeline-step { display: flex; gap: 8px; align-items: center; }
+.timeline-tools {
+    list-style: none; margin: 6px 0 4px 24px; padding: 0;
+    display: flex; flex-direction: column; gap: 6px;
+}
+.agent-timeline .timeline-tools li {
+    display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 8px; align-items: baseline;
+    padding: 7px 10px; border-radius: 8px; background: var(--surface-2);
+    color: var(--text); font-size: 13px; font-weight: 400;
+}
+.agent-timeline .timeline-tools li > i { color: var(--text-3); }
+.agent-timeline .timeline-tools li.error { background: var(--danger-soft); }
+.timeline-tools .tool-label, .timeline-tools .tool-status { overflow-wrap: anywhere; }
+.timeline-tools .tool-detail, .timeline-tools .tool-status { color: var(--text-3); }
+.timeline-tools li.done .tool-status i { color: var(--accent); }
+.timeline-tools li.error .tool-status i { color: var(--danger); }
+.tool-preview { color: var(--text-3); font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }
+.timeline-tools code {
+    display: block; margin-top: 2px; font-family: var(--mono); font-size: 12px;
+    color: var(--text-2); word-break: break-word;
+}
+
+/* After a failure, what the agent did before it stopped */
+.timeline-partial {
+    background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+    padding: 14px 18px; margin-top: 14px;
+}
+.timeline-partial summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--text-2); }
+
+@media (max-width: 560px) {
+    .agent-progress > .agent-timeline { padding-left: 0; }
+    .timeline-tools { margin-left: 0; }
+    .timeline-tools code { display: none; }
+}

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { agentResult, analysisResult, publicationResult, searchResult } from '../test/fixtures'
+import { analysisResult, publicationResult, searchResult } from '../test/fixtures'
 import { json, mockApi } from '../test/mockApi'
 import { ApiError, api, apiRequest, setCsrfToken } from './client'
 
@@ -142,13 +142,6 @@ describe('api endpoints', () => {
     const result = await api.search('speculative decoding', { max_results: 20, from_year: 2020 })
     expect(result.results).toHaveLength(3)
     expect(calls[0].body).toEqual({ query: 'speculative decoding', options: { max_results: 20, from_year: 2020 } })
-  })
-
-  it('posts an agent search with empty options', async () => {
-    const { calls } = mockApi({ 'POST /api/agent-search': () => json(agentResult) })
-    const result = await api.agentSearch('who works on speculative decoding?')
-    expect(result.agent.trace).toHaveLength(4)
-    expect(calls[0].body).toEqual({ query: 'who works on speculative decoding?', options: {} })
   })
 
   it('encodes a DOI id into one path segment', async () => {

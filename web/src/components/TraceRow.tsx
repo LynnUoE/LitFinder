@@ -1,6 +1,6 @@
 /**
- * One tool call the agent made: its step, the exact call, and what came back. Shared by the
- * finished answer's "How it searched" list and the live timeline.
+ * One tool call the agent made: its step, the exact call, and what came back. A row of the
+ * finished answer's "How it searched" list (TraceList); the live timeline has its own rows.
  */
 import type { TraceEntry } from '../api/types'
 import { describeArgs, formatNumber } from '../lib/format'

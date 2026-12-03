@@ -2,16 +2,48 @@ import { act, screen, waitFor, within } from '@testing-library/react'
 import { useLayoutEffect } from 'react'
 import { Route, Routes, useNavigate, useNavigationType } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { CONNECTION_LOST } from '../api/stream'
 import type { AgentResult, Paper, SearchResult } from '../api/types'
 import { STORAGE_KEYS, resultCacheKey } from '../lib/storage'
 import { agentResult, searchResult } from '../test/fixtures'
-import { json, mockApi } from '../test/mockApi'
+import { frame, json, liveSse, mockApi, sse } from '../test/mockApi'
 import { renderPage } from '../test/renderPage'
 import { ResultsRoute } from './ResultsPage'
 
 const QUERY = 'Speculative decoding to speed up large language model inference'
 const searchUrl = `/results?${new URLSearchParams({ q: QUERY })}`
 const agentUrl = `/results?${new URLSearchParams({ q: QUERY, mode: 'agent' })}`
+const STREAM = 'POST /api/agent-search/stream'
+
+/**
+ * The events of a whole agent run that ends in `result`, as the stream sends them: each step of
+ * the trace (its tool calls started, then finished), then the step that writes the answer
+ */
+function runFrames(result: AgentResult = agentResult): string[] {
+  const { trace, usage, model } = result.agent
+  const steps = [...new Set(trace.map((entry) => entry.step))]
+  const calls = trace.map((entry, i) => ({ entry, id: `call_${i + 1}` }))
+  const frames = [': stream opened\n\n', frame('run_started', { model, max_steps: 6 })]
+  for (const step of steps) {
+    const mine = calls.filter(({ entry }) => entry.step === step)
+    frames.push(
+      frame('step_started', { step, final: false }),
+      frame('llm_finished', { step, tool_calls: mine.length, usage: { ...usage, llm_calls: step } }),
+      ...mine.map(({ entry, id }) =>
+        frame('tool_started', { step, call_id: id, tool: entry.tool, arguments: entry.arguments }),
+      ),
+      ...mine.map(({ entry, id }) => frame('tool_finished', { ...entry, call_id: id, preview: [] })),
+    )
+  }
+  const last = steps.length + 1
+  frames.push(
+    frame('step_started', { step: last, final: false }),
+    ': ping\n\n',
+    frame('llm_finished', { step: last, tool_calls: 0, usage }),
+    frame('result', { ...result, run_id: null }),
+  )
+  return frames
+}
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -25,6 +57,10 @@ const cards = () => screen.queryAllByRole('article')
 const titles = () => cards().map((card) => within(card).getByRole('heading', { level: 3 }).textContent)
 const count = () => document.getElementById('results-count')
 const steps = () => [...document.querySelectorAll('.loading-steps li')].map((li) => li.className)
+const timelineSteps = () =>
+  [...document.querySelectorAll('.agent-timeline > li')].map((li) => li.querySelector('.timeline-step')?.textContent?.trim())
+const toolRows = () => [...document.querySelectorAll('.timeline-tools > li')] as HTMLElement[]
+const meta = () => document.querySelector('.loading-text p')
 const status = () => document.getElementById('status') as HTMLElement
 
 function paper(id: string, fields: Partial<Paper> = {}): Paper {
@@ -250,13 +286,13 @@ describe('ResultsPage: running the search', () => {
 
   it('leaves focus where the reader is typing when the answer arrives', async () => {
     const response = deferred<Response>()
-    mockApi({ 'POST /api/agent-search': () => response.promise })
+    mockApi({ [STREAM]: () => response.promise })
     const { user } = renderPage(<ResultsRoute />, { route: agentUrl })
     const box = screen.getByRole('textbox', { name: "Describe the research you're looking for" })
     await user.click(box)
     await user.type(box, ' for drug discovery')
 
-    response.resolve(json(agentResult))
+    response.resolve(sse(runFrames()))
     await waitFor(() => expect(count()).toHaveTextContent('2 papers'))
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(box).toHaveFocus()
@@ -303,12 +339,63 @@ describe('ResultsPage: errors', () => {
     expect(status()).toHaveTextContent('OpenAlex daily budget exhausted. Try again later.')
   })
 
-  it('offers the fast search when an agent search fails', async () => {
-    mockApi({ 'POST /api/agent-search': () => json({ status: 'error', message: 'Agent search failed: timeout' }, 502) })
+  it('offers the fast search when an agent search fails, and keeps what the agent did', async () => {
+    const failed = {
+      status: 'error',
+      message: 'Agent search failed: timeout',
+      original_query: QUERY,
+      results: [],
+      agent: agentResult.agent,
+      metadata: { total_results: 0, processing_time: 61.2 },
+      response_time: 61.3,
+      run_id: null,
+    }
+    const frames = runFrames().slice(0, -3) // Step 3 started, then the LLM call failed
+    mockApi({ [STREAM]: () => sse([...frames, frame('result', failed)]) })
     const { user, location } = renderPage(<ResultsRoute />, { route: agentUrl })
     expect(await within(status()).findByRole('heading', { name: "The search didn't work" })).toBeInTheDocument()
+    expect(status()).toHaveTextContent('Agent search failed: timeout')
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+    expect(document.querySelector('.loading-card')).not.toBeInTheDocument()
+
+    // The partial timeline, closed, below the error and outside the live region
+    const partial = document.querySelector('details.timeline-partial') as HTMLDetailsElement
+    expect(partial.open).toBe(false)
+    expect(status()).not.toContainElement(partial)
+    expect(partial.querySelector('summary')).toHaveTextContent('What the agent did before it stopped')
+    expect(timelineSteps()).toEqual(['Step 1: 2 tool calls', 'Step 2: 2 tool calls', 'Step 3: reading the results'])
+    expect(toolRows()).toHaveLength(4)
+    expect(toolRows()[3]).toHaveClass('error')
+    expect(partial.querySelectorAll('.fa-spin')).toHaveLength(0)
+
     await user.click(screen.getByRole('button', { name: 'Use fast search instead' }))
     expect(`${location().pathname}${location().search}`).toBe(searchUrl)
+  })
+
+  it('says when the connection was lost before the answer, and keeps the partial timeline', async () => {
+    mockApi({ [STREAM]: () => sse(runFrames().slice(0, 6)) })
+    renderPage(<ResultsRoute />, { route: agentUrl })
+    expect(await within(status()).findByRole('heading', { name: "The search didn't work" })).toBeInTheDocument()
+    expect(status()).toHaveTextContent(CONNECTION_LOST)
+    expect(screen.getByRole('button', { name: 'Use fast search instead' })).toBeInTheDocument()
+    expect(timelineSteps()).toEqual(['Step 1: 2 tool calls'])
+    expect(toolRows()).toHaveLength(2)
+  })
+
+  it('says when the agent stopped unexpectedly', async () => {
+    const message = 'The agent stopped unexpectedly. Please try again.'
+    mockApi({ [STREAM]: () => sse([...runFrames().slice(0, 3), frame('error', { status: 'error', message })]) })
+    renderPage(<ResultsRoute />, { route: agentUrl })
+    expect(await within(status()).findByRole('heading', { name: "The search didn't work" })).toBeInTheDocument()
+    expect(status()).toHaveTextContent(message)
+    expect(timelineSteps()).toEqual(['Step 1: deciding what to search'])
+  })
+
+  it('shows no partial timeline when the agent never started', async () => {
+    mockApi({ [STREAM]: () => json({ status: 'error', message: 'Agent search failed: no agent' }, 500) })
+    renderPage(<ResultsRoute />, { route: agentUrl })
+    expect(await within(status()).findByRole('heading', { name: "The search didn't work" })).toBeInTheDocument()
+    expect(document.querySelector('details.timeline-partial')).not.toBeInTheDocument()
   })
 
   it('counts down a usage limit (429) before Try again', async () => {
@@ -351,7 +438,7 @@ describe('ResultsPage: errors', () => {
 
   it('says when the agent is busy and offers the fast search', async () => {
     mockApi({
-      'POST /api/agent-search': () =>
+      [STREAM]: () =>
         json(
           { status: 'error', message: 'Too many agent searches are running. Try again shortly.', code: 'busy', retry_after: 30 },
           503,
@@ -361,8 +448,36 @@ describe('ResultsPage: errors', () => {
     const { user, location } = renderPage(<ResultsRoute />, { route: agentUrl })
     expect(await screen.findByRole('heading', { name: 'The agent is busy' })).toBeInTheDocument()
     expect(screen.getByText('Try again in 0:30')).toBeInTheDocument()
+    expect(document.querySelector('details.timeline-partial')).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Use fast search instead' }))
     expect(`${location().pathname}${location().search}`).toBe(searchUrl)
+  })
+
+  it('counts down a usage limit (429) on an agent search, then streams it', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const message = "You've reached the demo limit of 5 agent searches per hour. Please try again in 1 minutes."
+    let limited = true
+    const { calls } = mockApi({
+      [STREAM]: () =>
+        limited
+          ? json({ status: 'error', message, code: 'rate_limited', retry_after: 3 }, 429, { 'Retry-After': '3' })
+          : sse(runFrames()),
+    })
+    const { user } = renderPage(<ResultsRoute />, { route: agentUrl })
+    const alert = await screen.findByRole('alert')
+    expect(within(alert).getByRole('heading', { name: 'Demo limit reached' })).toBeInTheDocument()
+    expect(screen.getByText('Try again in 0:03')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Use fast search instead' })).toBeInTheDocument()
+    const retry = screen.getByRole('button', { name: 'Try again' })
+    expect(retry).toBeDisabled()
+
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)))
+    act(() => vi.advanceTimersByTime(4_000))
+    expect(retry).toBeEnabled()
+    limited = false
+    await user.click(retry)
+    await waitFor(() => expect(count()).toHaveTextContent('2 papers'))
+    expect(calls).toHaveLength(2)
   })
 })
 
@@ -497,11 +612,11 @@ describe('ResultsPage: pipeline results', () => {
 
 describe('ResultsPage: agent answers', () => {
   it('shows the summary, stats, trace, researchers and why each paper is there', async () => {
-    const { calls } = mockApi({ 'POST /api/agent-search': () => json(agentResult) })
+    const { calls } = mockApi({ [STREAM]: () => sse(runFrames()) })
     renderPage(<ResultsRoute />, { route: agentUrl })
     expect(screen.getByRole('heading', { name: 'The agent is researching your question' })).toBeInTheDocument()
     expect(screen.getByText(/usually 20-60 s/)).toBeInTheDocument()
-    expect(steps()).toEqual(['active', '', '', ''])
+    expect(timelineSteps()).toEqual(['Starting the agent'])
 
     await waitFor(() => expect(count()).toHaveTextContent('2 papers · found in 27.4 s'))
     expect(calls[0].body).toEqual({ query: QUERY, options: {} })
@@ -544,7 +659,7 @@ describe('ResultsPage: agent answers', () => {
     const result: AgentResult = structuredClone(agentResult)
     result.agent.trace = result.agent.trace.slice(0, 1)
     result.agent.usage.llm_calls = 1
-    mockApi({ 'POST /api/agent-search': () => json(result) })
+    mockApi({ [STREAM]: () => sse(runFrames(result)) })
     renderPage(<ResultsRoute />, { route: agentUrl })
     await waitFor(() => expect(document.querySelector('.agent-stats')).toHaveTextContent('1 tool call'))
     expect(document.querySelector('.agent-stats')).not.toHaveTextContent('1 tool calls')
@@ -554,7 +669,7 @@ describe('ResultsPage: agent answers', () => {
 
   it('keeps the summary and researchers above "No papers found" when the agent found no papers', async () => {
     const result: AgentResult = { ...structuredClone(agentResult), results: [] }
-    mockApi({ 'POST /api/agent-search': () => json(result) })
+    mockApi({ [STREAM]: () => sse(runFrames(result)) })
     renderPage(<ResultsRoute />, { route: agentUrl })
     const heading = await screen.findByRole('heading', { name: 'What the agent found' })
     await waitFor(() => expect(heading).toHaveFocus())
@@ -567,6 +682,157 @@ describe('ResultsPage: agent answers', () => {
     expect(empty.closest('.state')).toHaveTextContent('Try describing your topic with different or more general terms.')
     expect(screen.queryByRole('button', { name: 'Try agent mode' })).not.toBeInTheDocument()
     expect(count()).not.toBeInTheDocument()
+  })
+})
+
+describe("ResultsPage: the agent's steps, live", () => {
+  const agentKey = resultCacheKey(`?${new URLSearchParams({ q: QUERY, mode: 'agent' })}`)
+
+  it('shows each step and tool call as its events arrive, then the answer', async () => {
+    const stream = liveSse()
+    const { calls } = mockApi({ [STREAM]: () => stream.response })
+    renderPage(<ResultsRoute />, { route: agentUrl })
+    await waitFor(() => expect(calls).toHaveLength(1))
+    expect(calls[0].body).toEqual({ query: QUERY, options: {} })
+    expect(calls[0].headers.get('Accept')).toBe('text/event-stream')
+    const frames = runFrames()
+
+    // ": stream opened", run_started, step 1 started
+    stream.send(...frames.slice(0, 3))
+    await waitFor(() => expect(timelineSteps()).toEqual(['Step 1: deciding what to search']))
+    expect(meta()).toHaveTextContent(/^\d+ s · step 1 of up to 6 · 0 LLM calls · 0 tokens · gpt-4o$/)
+    expect(status()).toHaveTextContent('Step 1 started')
+    // The rows and the elapsed counter are outside the live region
+    expect(status()).not.toContainElement(document.querySelector('.agent-timeline') as HTMLElement)
+    expect(status()).not.toContainElement(document.getElementById('elapsed'))
+
+    // The model asked for two tools, and both started
+    stream.send(...frames.slice(3, 6))
+    await waitFor(() => expect(toolRows()).toHaveLength(2))
+    expect(timelineSteps()).toEqual(['Step 1: 2 tool calls'])
+    expect(status()).toHaveTextContent('Step 1: 2 tool calls')
+    expect(meta()).toHaveTextContent('step 1 of up to 6 · 1 LLM call · 19,524 tokens · gpt-4o')
+    expect(toolRows().map((row) => row.querySelector('.tool-label')?.textContent)).toEqual([
+      'Search papers "speculative decoding LLM inference" · since 2022 · most cited',
+      'Find researchers "Yaniv Leviathan"',
+    ])
+    expect(toolRows().map((row) => row.querySelector('.tool-status .fa-spin') !== null)).toEqual([true, true])
+
+    // The second call finishes first
+    stream.send(frame('tool_finished', { ...agentResult.agent.trace[1], call_id: 'call_2', preview: ['Yaniv Leviathan'] }))
+    await waitFor(() => expect(toolRows()[1]).toHaveClass('done'))
+    expect(toolRows()[1].querySelector('.tool-status')).toHaveTextContent('→ 1 authors · 611 ms')
+    expect(toolRows()[1].querySelector('.tool-preview')).toHaveTextContent('Yaniv Leviathan')
+    expect(toolRows()[0].querySelector('.tool-status .fa-spin')).toBeInTheDocument()
+
+    // Then the first, and step 2 starts
+    stream.send(frames[6], frames[8])
+    await waitFor(() => expect(timelineSteps()).toEqual(['Step 1: 2 tool calls', 'Step 2: reading the results']))
+    expect(toolRows()[0].querySelector('.tool-status')).toHaveTextContent('→ 8 papers · 1,432 ms')
+    expect(status()).toHaveTextContent('Step 2 started')
+
+    // Step 2's calls (one fails), then the model writes the answer
+    stream.send(...frames.slice(9, 17))
+    await waitFor(() => expect(timelineSteps().at(-1)).toBe('Writing the answer'))
+    expect(document.querySelector('.agent-timeline > li:last-child .fa-spin')).toBeInTheDocument()
+    expect(toolRows()[3]).toHaveClass('error')
+    expect(document.querySelector('.agent-card')).not.toBeInTheDocument()
+
+    stream.send(frames[17])
+    stream.end()
+    await waitFor(() => expect(count()).toHaveTextContent('2 papers · found in 27.4 s'))
+    expect(document.querySelector('.loading-card')).not.toBeInTheDocument()
+    expect(document.querySelector('.agent-card')).toHaveTextContent(agentResult.summary)
+    expect(document.querySelectorAll('.agent-card .trace li')).toHaveLength(4)
+    expect(screen.getByRole('heading', { name: 'Researchers to know' })).toBeInTheDocument()
+    expect(status()).toHaveTextContent('Agent finished: 2 papers')
+    await waitFor(() => expect(count()).toHaveFocus())
+    // Its top is in view already (jsdom lays nothing out: every box is at 0), so nothing scrolls
+    expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled()
+    expect(JSON.parse(sessionStorage.getItem(agentKey) ?? 'null')).toEqual({ ...agentResult, run_id: null })
+    expect(calls).toHaveLength(1)
+  })
+
+  it('brings the answer into view when the reader had scrolled down the timeline', async () => {
+    // The results start above the screen, where the reader left the top of a long timeline
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({ top: -300 } as DOMRect)
+    mockApi({ [STREAM]: () => sse(runFrames()) })
+    renderPage(<ResultsRoute />, { route: agentUrl })
+    await waitFor(() => expect(count()).toHaveFocus())
+    const scrollIntoView = vi.mocked(Element.prototype.scrollIntoView)
+    expect(scrollIntoView).toHaveBeenCalledTimes(1)
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'start' })
+    expect(scrollIntoView.mock.contexts[0]).toBe(count())
+  })
+
+  it('sends one stream request under StrictMode', async () => {
+    const { calls } = mockApi({ [STREAM]: () => sse(runFrames()) })
+    renderPage(<ResultsRoute />, { route: agentUrl })
+    await waitFor(() => expect(count()).toHaveTextContent('2 papers'))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(calls).toHaveLength(1)
+  })
+
+  it('renders a cached agent answer in the first commit, without running the agent again', async () => {
+    sessionStorage.setItem(agentKey, JSON.stringify({ ...agentResult, run_id: null }))
+    // Back keeps the reader's place, even where the results start above the screen
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({ top: -300 } as DOMRect)
+    const { calls } = mockApi({})
+    const commits: number[] = []
+    renderPage(
+      <>
+        <ResultsRoute />
+        <CommitProbe onCommit={(cards) => commits.push(cards)} />
+      </>,
+      { route: agentUrl },
+    )
+    expect(commits[0]).toBe(2)
+    expect(document.querySelector('.agent-card')).toHaveTextContent(agentResult.summary)
+    expect(document.querySelector('.loading-card')).not.toBeInTheDocument()
+    expect(status()).not.toHaveTextContent('Agent finished')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(calls).toHaveLength(0)
+    expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled()
+  })
+
+  it('Cancel aborts the stream, and Run again starts a fresh one', async () => {
+    const streams: ReturnType<typeof liveSse>[] = []
+    const { calls } = mockApi({
+      [STREAM]: () => {
+        const stream = liveSse()
+        streams.push(stream)
+        return stream.response
+      },
+    })
+    const { user } = renderPage(<ResultsRoute />, { route: agentUrl })
+    await waitFor(() => expect(calls).toHaveLength(1))
+    streams[0].send(...runFrames().slice(0, 6))
+    await waitFor(() => expect(toolRows()).toHaveLength(2))
+
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(await within(status()).findByRole('heading', { name: 'Search cancelled' })).toBeInTheDocument()
+    expect(streams[0].cancelled).toBe(true)
+    expect(document.querySelector('.loading-card')).not.toBeInTheDocument()
+    expect(document.querySelector('details.timeline-partial')).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Run again' }))
+    await waitFor(() => expect(calls).toHaveLength(2))
+    expect(timelineSteps()).toEqual(['Starting the agent'])
+    streams[1].send(...runFrames())
+    streams[1].end()
+    await waitFor(() => expect(count()).toHaveTextContent('2 papers'))
+  })
+
+  it('aborts the stream when the reader leaves the page', async () => {
+    const stream = liveSse()
+    const { calls } = mockApi({ [STREAM]: () => stream.response })
+    const { unmount } = renderPage(<ResultsRoute />, { route: agentUrl })
+    await waitFor(() => expect(calls).toHaveLength(1))
+    stream.send(...runFrames().slice(0, 3))
+    await waitFor(() => expect(timelineSteps()).toEqual(['Step 1: deciding what to search']))
+    unmount()
+    await waitFor(() => expect(stream.cancelled).toBe(true))
+    expect(sessionStorage.getItem(agentKey)).toBeNull()
   })
 })
 
@@ -611,7 +877,7 @@ describe('ResultsPage: coming Back from a paper', () => {
   })
 
   it('keeps "How it searched" open', async () => {
-    const { calls } = mockApi({ 'POST /api/agent-search': () => json(agentResult) })
+    const { calls } = mockApi({ [STREAM]: () => sse(runFrames()) })
     const { user } = renderPage(<ResultsAndPaper />, { route: agentUrl })
     await waitFor(() => expect(count()).toHaveTextContent('2 papers'))
     const trace = () => document.querySelector('details.trace') as HTMLDetailsElement

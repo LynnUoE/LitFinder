@@ -26,7 +26,7 @@ flowchart LR
         Tools["tools.py<br/>search_papers, get_paper<br/>search_authors, get_author_papers"]
     end
     UI[Web UI] -->|/api/search| Pipeline
-    UI -->|/api/agent-search| Agent
+    UI -->|/api/agent-search/stream| Agent
     Host["MCP host<br/>(Claude Code / Desktop)"] -->|stdio or HTTP| MCP
     Pipeline --> Searcher
     Agent --> Tools
@@ -55,7 +55,7 @@ cp backend/.env.example backend/.env     # then fill in your keys
 python backend/api_server.py
 ```
 
-Open http://localhost:5001 and describe what you're looking for; switch the search box from **Search** to **Agent** to try agent search. Flask serves the built frontend (`web/dist`) as well as the API, so no other server is needed locally. For UI work, run `npm --prefix web run dev` next to the Flask server and open http://localhost:5173: it reloads on every change and proxies `/api` to Flask.
+Open http://localhost:5001 and describe what you're looking for; switch the search box from **Search** to **Agent** to try agent search. Flask serves the built frontend (`web/dist`) as well as the API, so no other server is needed locally. For UI work, run `npm --prefix web run dev` next to the Flask server and open http://localhost:5173: it reloads on every change and proxies `/api` to Flask at http://127.0.0.1:5001. To use a backend on another local port, set `API_TARGET`, e.g. `API_TARGET=http://127.0.0.1:5002 npm --prefix web run dev`.
 
 ### Configuration
 
@@ -262,7 +262,7 @@ event: result
 data: {"status": "success", "original_query": "graph neural networks for drug discovery", "summary": "I found several relevant papers ...", "results": [...], "run_id": null, ...}
 ```
 
-The web UI shows the summary, a "Why it's here" note on each result, the recommended researchers, and the tool-call trace with token usage.
+The web UI streams each step from `POST /api/agent-search/stream`: tool calls appear as they start and finish, with what each one found and running LLM-call and token counts. The final event is the same JSON `POST /api/agent-search` returns, from which the page shows the summary, a "Why it's here" note on each result, the recommended researchers, and the tool-call trace with token usage. Cancel, or closing the page, stops the agent before its next LLM call. When a run fails, the steps it took stay available under the error.
 
 ## MCP Server
 
@@ -340,14 +340,14 @@ pytest                      # backend
 npm --prefix web test       # frontend (after npm --prefix web ci)
 ```
 
-The 205 backend tests run offline in about a second. Fake LLM, OpenAlex and reranker clients stand in for the real services. The tests don't use the LLM or OpenAlex keys in `backend/.env`, and they point the LLM at a closed local port, so they never spend API credit. The 194 frontend tests (Vitest and React Testing Library) run in jsdom against a stubbed `fetch`, in about 4 seconds. The tests cover:
+The 205 backend tests run offline in about a second. Fake LLM, OpenAlex and reranker clients stand in for the real services. The tests don't use the LLM or OpenAlex keys in `backend/.env`, and they point the LLM at a closed local port, so they never spend API credit. The 247 frontend tests (Vitest and React Testing Library) run in jsdom against a stubbed `fetch`, in about 5 seconds. The tests cover:
 
 - retrieval: semantic search, keyword query fusion, duplicate merging, filters, reranking, the citation prior, citation expansion, strategy defaults, OpenAlex budget errors and timeouts, OpenAlex request errors that never show the API key
 - the evaluation metrics
 - the health check's API key check: caching, rejected keys, inconclusive failures
 - the API routes: JSON `404` for GET requests to unknown `/api` paths, the `Allow` header on `405`, a usage limit on every endpoint that spends API credit
 - serving the frontend: the HTML shell with its Content-Security-Policy for client-side routes and any other URL that resolves to `index.html`, long-lived caching of hashed assets, `404` for missing files, `301` redirects from the `.html` page URLs that keep the query string
-- the web app: formatting and citation export, URL parameters, browser storage, the API client, the search form (including IME input), scroll restoration, and the home, results, paper and saved pages
+- the web app: formatting and citation export, URL parameters, browser storage, the API client, reading the agent's event stream (frames and characters split across chunks), the search form (including IME input), scroll restoration, the live agent timeline, and the home, results, paper and saved pages
 - tool schemas and argument validation
 - the agent loop: `tool_call_id` pairing, parallel calls, invented IDs, forced final step, API errors
 - the agent's event stream: event order, events from parallel tool calls, an unchanged final result, a closing `result` or `error` event even when something fails, heartbeats, stopping when the client disconnects, the cap on agent searches running at once

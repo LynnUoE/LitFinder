@@ -2,6 +2,8 @@
  * /results?q=...&mode=agent|search&from&to&minc&type&oa: runs the search in the URL, shows progress
  * while it runs, then the papers with sorting and narrowing in the browser.
  *
+ * In agent mode the steps stream in as the agent takes them (AgentTimeline).
+ *
  * The response is cached in sessionStorage under the URL, so reloading the page or coming Back to it
  * shows the same answer without paying for the search again. How the reader left the list (sort,
  * filters, open panels, expanded abstracts) is kept per history entry, so Back brings that back too.
@@ -9,8 +11,17 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router'
 import { api, type ApiError } from '../api/client'
+import { streamAgentSearch } from '../api/stream'
 import type { AgentAuthor, AgentInfo, Paper, RecallPlan } from '../api/types'
 import { AgentCard } from '../components/AgentCard'
+import {
+  AgentTimeline,
+  EMPTY_TIMELINE,
+  TimelineSteps,
+  applyAgentEvent,
+  hasActivity,
+  type Timeline,
+} from '../components/AgentTimeline'
 import { Icon } from '../components/Icon'
 import { LoadingCard } from '../components/LoadingCard'
 import { PaperCard } from '../components/PaperCard'
@@ -135,6 +146,8 @@ export function ResultsPage() {
   })
   // Each attempt sends one request; 0 means none is needed (no query, or the cache answered)
   const [attempt, setAttempt] = useState(() => (view.kind === 'loading' ? 1 : 0))
+  // What the agent has done in this attempt, as its events arrive; kept after a failure
+  const [timeline, setTimeline] = useState<Timeline>(EMPTY_TIMELINE)
   // Cancel aborts the request in flight; leaving the page aborts it too
   const cancelRequest = useRef<AbortController | null>(null)
 
@@ -159,7 +172,12 @@ export function ResultsPage() {
       cancelRequest.current = controller
       const request: Promise<ResultBody> =
         search.mode === 'agent'
-          ? api.agentSearch(search.query, controller.signal)
+          ? streamAgentSearch(search.query, {
+              signal: controller.signal,
+              onEvent: (event) => {
+                if (!controller.signal.aborted) setTimeline((current) => applyAgentEvent(current, event))
+              },
+            })
           : api.search(search.query, pipelineOptions(search), controller.signal)
       return request
         .then(
@@ -185,6 +203,7 @@ export function ResultsPage() {
 
   const retry = () => {
     setView({ kind: 'loading' })
+    setTimeline(EMPTY_TIMELINE)
     setAttempt((n) => n + 1)
   }
   const goTo = (mode: 'search' | 'agent') => navigate(resultsUrl({ ...search, mode }))
@@ -215,7 +234,13 @@ export function ResultsPage() {
     const active = document.activeElement
     if (active && active !== document.body && active !== document.documentElement) return
     const heading = countRef.current ?? agentHeadingRef.current
-    heading?.focus({ preventScroll: true })
+    if (!heading) return
+    heading.focus({ preventScroll: true })
+    // The answer takes the progress card's place. The agent's timeline can grow past a screen, and
+    // a reader who scrolled down to follow it would land in the middle of the list: bring the top
+    // of the results back into view, under the sticky header (its scroll-margin-top)
+    const margin = parseFloat(getComputedStyle(heading).scrollMarginTop) || 0
+    if (heading.getBoundingClientRect().top < margin) heading.scrollIntoView({ block: 'start' })
   }, [view])
 
   const toggleAbstract = (rank: number, open: boolean) =>
@@ -236,9 +261,12 @@ export function ResultsPage() {
       />
     )
   } else if (view.kind === 'loading') {
-    // The card itself sits outside this live region, so its counter isn't read out every second
+    // The card itself sits outside this live region, so its counter isn't read out every second;
+    // in agent mode the region announces each step's milestones instead
     status = (
-      <span className="sr-only">{search.mode === 'agent' ? 'The agent is researching your question' : 'Finding papers'}</span>
+      <span className="sr-only">
+        {search.mode === 'agent' ? (timeline.announcement ?? 'The agent is researching your question') : 'Finding papers'}
+      </span>
     )
   } else if (view.kind === 'cancelled') {
     status = (
@@ -271,6 +299,8 @@ export function ResultsPage() {
         </Actions>
       </StateMessage>
     )
+  } else if (view.kind === 'results' && view.fresh && search.mode === 'agent' && showResults) {
+    status = <span className="sr-only">Agent finished: {plural(papers.length, 'paper')}</span>
   } else if (result && !showResults) {
     status = (
       <StateMessage
@@ -307,9 +337,18 @@ export function ResultsPage() {
           <div id="status" aria-live="polite">
             {status}
           </div>
-          {view.kind === 'loading' && (
-            <LoadingCard key={attempt} mode={search.mode} onCancel={() => cancelRequest.current?.abort()} />
+          {view.kind === 'error' && search.mode === 'agent' && hasActivity(timeline) && (
+            <details className="timeline-partial">
+              <summary>What the agent did before it stopped</summary>
+              <TimelineSteps timeline={timeline} stopped />
+            </details>
           )}
+          {view.kind === 'loading' &&
+            (search.mode === 'agent' ? (
+              <AgentTimeline key={attempt} timeline={timeline} onCancel={() => cancelRequest.current?.abort()} />
+            ) : (
+              <LoadingCard key={attempt} onCancel={() => cancelRequest.current?.abort()} />
+            ))}
           {view.kind === 'limited' && (
             <RateLimitState
               error={view.error}
