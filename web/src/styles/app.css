@@ -39,34 +39,34 @@
     color-scheme: light;
 }
 
-@media (prefers-color-scheme: dark) {
-    :root {
-        --bg: #131210;
-        --surface: #1b1a17;
-        --surface-2: #25231f;
-        --border: #35322b;
-        --border-strong: #4a463c;
-        --text: #ece8df;
-        --text-2: #bdb7a9;
-        --text-3: #958f81;
-        --primary: #86c9b1;
-        --primary-hover: #a1d8c3;
-        --primary-soft: #1d302a;
-        --on-primary: #0f211b;
-        --ring: rgba(134, 201, 177, 0.28);
-        --accent: #85cf9f;
-        --accent-soft: #1b3024;
-        --agent: #e2a56c;
-        --agent-soft: #35271a;
-        --warn: #e2b55a;
-        --warn-soft: #372c15;
-        --danger: #f08e80;
-        --danger-soft: #3d201c;
-        --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
-        --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 10px 24px -10px rgba(0, 0, 0, 0.6);
-        --shadow-lg: 0 2px 4px rgba(0, 0, 0, 0.3), 0 28px 56px -20px rgba(0, 0, 0, 0.75);
-        color-scheme: dark;
-    }
+/* Dark. <html data-theme> always names the theme in use: public/theme.js sets it before the first
+   paint from the visitor's choice or, without one, the system's setting (lib/theme.ts) */
+:root[data-theme="dark"] {
+    --bg: #131210;
+    --surface: #1b1a17;
+    --surface-2: #25231f;
+    --border: #35322b;
+    --border-strong: #4a463c;
+    --text: #ece8df;
+    --text-2: #bdb7a9;
+    --text-3: #958f81;
+    --primary: #86c9b1;
+    --primary-hover: #a1d8c3;
+    --primary-soft: #1d302a;
+    --on-primary: #0f211b;
+    --ring: rgba(134, 201, 177, 0.28);
+    --accent: #85cf9f;
+    --accent-soft: #1b3024;
+    --agent: #e2a56c;
+    --agent-soft: #35271a;
+    --warn: #e2b55a;
+    --warn-soft: #372c15;
+    --danger: #f08e80;
+    --danger-soft: #3d201c;
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 10px 24px -10px rgba(0, 0, 0, 0.6);
+    --shadow-lg: 0 2px 4px rgba(0, 0, 0, 0.3), 0 28px 56px -20px rgba(0, 0, 0, 0.75);
+    color-scheme: dark;
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -161,7 +161,10 @@ h1, h2, h3, h4 { line-height: 1.25; margin: 0 0 0.5em; }
 .site-footer a { color: var(--text-2); }
 .footer-brand { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
 .footer-brand strong { font-family: var(--serif); font-size: 17px; font-weight: 600; color: var(--text); }
-.footer-links { display: flex; gap: 6px 22px; flex-wrap: wrap; }
+.footer-links { display: flex; align-items: center; gap: 6px 22px; flex-wrap: wrap; }
+/* Reads as one of the footer's links (after .link-btn in the cascade, so it names its footer) */
+.site-footer .theme-toggle { color: var(--text-2); font-weight: 400; }
+.site-footer .theme-toggle i { width: 14px; text-align: center; }
 
 /* --------------------------------------------------------------- buttons */
 

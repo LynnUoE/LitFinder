@@ -1,4 +1,5 @@
 import { Icon } from './Icon'
+import { ThemeToggle } from './ThemeToggle'
 
 export function Footer() {
   return (
@@ -18,6 +19,7 @@ export function Footer() {
           <a href="https://github.com/LynnUoE/LitFinder" target="_blank" rel="noopener">
             <Icon name="fab fa-github" /> Source on GitHub
           </a>
+          <ThemeToggle />
         </div>
       </div>
     </footer>
