@@ -10,14 +10,17 @@ This guide puts LitFinder on the public internet at the lowest cost: one small E
 Browser / MCP client
       │  HTTPS (443)
       ▼
-┌──────── EC2 t4g.small (Ubuntu 24.04, Arm, 2 GB RAM + 2 GB swap) ────────┐
-│  Caddy: HTTPS certificates, security headers                             │
+┌──────── EC2 t4g.small (Ubuntu 24.04, Arm, 2 GB RAM + 2 GB swap) ─────────┐
+│  Caddy: HTTPS certificates, security headers, compression                │
+│         (except /api/agent-search/stream, which passes event by event)   │
 │   ├─ /mcp*        → Bearer token check → mcp container :8000             │
 │   └─ everything else → web container :5001 (gunicorn + Flask + reranker) │
+│                        └─ db container (PostgreSQL 17, volume pgdata)    │
 │  backend/.env and deploy/.env: keys and settings, readable only by you   │
 └──────────────────────────────────────────────────────────────────────────┘
 Security group: 80/443 open to all, 22 (SSH) open to your IP only.
 The app and the MCP server publish no ports; they are reachable only through Caddy.
+The database publishes no port either; only the other containers reach it.
 ```
 
 What the production setup adds (`deploy/`):
@@ -25,10 +28,10 @@ What the production setup adds (`deploy/`):
 | Piece | Purpose |
 |---|---|
 | Usage limits (`backend/usage_limits.py`) | Each costly endpoint has a per-client hourly limit and a site-wide daily limit; over either, the API answers HTTP 429 with `Retry-After` |
-| `deploy/Caddyfile` | HTTPS, HTTP→HTTPS redirect, security headers; `/mcp` requires `Authorization: Bearer <MCP_TOKEN>` |
-| `deploy/docker-compose.prod.yml` | Adds Caddy, removes the app's published ports, turns on the limits, trusts Caddy's `X-Forwarded-For`, disables cross-origin API calls, rotates logs |
+| `deploy/Caddyfile` | HTTPS, HTTP→HTTPS redirect, security headers, compression for everything except the agent's event stream (`/api/agent-search/stream`), which must reach the browser event by event; `/mcp` requires `Authorization: Bearer <MCP_TOKEN>` |
+| `deploy/docker-compose.prod.yml` | Adds Caddy (pinned to a minor version), removes the app's and the database's published ports, requires a database password, turns on the limits, trusts Caddy's `X-Forwarded-For`, disables cross-origin API calls, sets `PUBLIC_URL` to `https://SITE_ADDRESS` for sign-in, rotates logs |
 | `deploy/setup-server.sh` | One-time server setup: swap, Docker from Docker's apt repository, firewall, automatic security updates |
-| `deploy/deploy.sh` | Checks the config files, then builds and starts everything; also runs any other `docker compose` command with the right files |
+| `deploy/deploy.sh` | Checks the config files, backs up the database, then builds and starts everything; also runs any other `docker compose` command with the right files |
 | `deploy/ci-deploy.sh` | Run by the CI/CD workflow over SSH: updates the server to a commit of `main` and runs `deploy.sh` |
 
 ## Cost
@@ -43,6 +46,8 @@ Approximate on-demand prices in us-west-2 / us-east-1; check the AWS pricing pag
 | **Server total** | **~US$17.5** |
 | API usage, worst case with the default daily limits | OpenAI ≤ ~US$0.35/day plus paper analyses; OpenAlex ≤ ~US$0.9/day, inside its free US$1/day |
 
+PostgreSQL runs in its own container on the same instance and keeps its data on the same disk, so it adds nothing to the server total. To see how much memory each container uses, run `docker stats --no-stream` on the server.
+
 Ways to pay less:
 
 - **New-account credits.** New AWS accounts get promotional credits that can cover the first months; see the sign-up page for the current offer.
@@ -56,7 +61,7 @@ Set in `backend/.env` as `LIMIT_<NAME>=<per client per hour>,<per UTC day>`; `0`
 | Endpoints | Setting | Default | Cost of one request |
 |---|---|---|---|
 | `/api/search` and the other pipeline searches | `LIMIT_SEARCH` | 20 / hour, 300 / day | ~US$0.0014 |
-| `/api/agent-search` | `LIMIT_AGENT` | 10 / hour, 100 / day | ~US$0.003-0.008 |
+| `/api/agent-search` and `/api/agent-search/stream` | `LIMIT_AGENT` | 10 / hour, 100 / day | ~US$0.003-0.008 |
 | `/api/publication/<id>/analyze` | `LIMIT_ANALYZE` | 10 / hour, 50 / day | one `LLM_MODEL` call |
 | `/api/publication/<id>` | `LIMIT_DETAILS` | 60 / hour, 1000 / day | ~US$0.0001 |
 
@@ -125,33 +130,74 @@ Create the app configuration. Use a **separate OpenAI project and API key** for 
 cp backend/.env.example backend/.env && nano backend/.env && chmod 600 backend/.env
 ```
 
-At minimum set `OPENAI_API_KEY`, `OPENALEX_API_KEY` and `RESEARCHER_EMAIL`. `DEBUG`, `HOST` and `PORT` are overridden by Docker Compose.
+At minimum set `OPENAI_API_KEY`, `OPENALEX_API_KEY` and `RESEARCHER_EMAIL`. Docker Compose sets `DEBUG`, `HOST`, `PORT`, `STATIC_FOLDER`, `DATABASE_URL` and `PUBLIC_URL` itself, overriding `backend/.env`; delete any `STATIC_FOLDER` line there, since the frontend is built into the image.
 
-Create the deployment configuration (the site address and the MCP token):
+Create the deployment configuration: the site address, the MCP token and the database password. Generate the token and the password:
 
 ```bash
-openssl rand -hex 32
+openssl rand -hex 32   # MCP_TOKEN
+openssl rand -hex 24   # POSTGRES_PASSWORD
 ```
 
 ```bash
 cp deploy/.env.example deploy/.env && nano deploy/.env && chmod 600 deploy/.env
 ```
 
-Build and start. The first build on the instance takes about 10-15 minutes:
+`POSTGRES_PASSWORD` must be 24 or more letters and digits. It takes effect when the database is first created, so set it before the first start; changing it later in `deploy/.env` doesn't change the database's password.
+
+Build and start. The first build on the instance takes about 10-15 minutes for the Python image, plus a Node stage that builds the frontend. PostgreSQL starts first, and the app creates its tables when it starts:
 
 ```bash
 deploy/deploy.sh
 ```
 
+### Sign-in (optional)
+
+Searching works without accounts, so you can skip this and add it at any time. To let people sign in with GitHub or Google (the README's [Accounts](../README.md#accounts) section says what is stored), create OAuth apps for your address; one provider is enough:
+
+- **GitHub:** at [github.com/settings/developers](https://github.com/settings/developers) → OAuth Apps → New OAuth App, with homepage URL `https://YOUR_ADDRESS` and authorization callback URL `https://YOUR_ADDRESS/api/auth/github/callback`. An OAuth App has a single callback URL, so keep this one separate from the app you use for local development. Generate a client secret.
+- **Google:** in the Google Cloud console, set up the OAuth consent screen (user type External, scopes `openid` and `profile`), then create an OAuth client ID of type "Web application" with the authorized redirect URI `https://YOUR_ADDRESS/api/auth/google/callback`. The client you use for local development can simply list this URI too. While the consent screen is in testing, only the test users you list can sign in.
+
+Then fill in, in `backend/.env`, a `SECRET_KEY`, which signs the session cookie, and the id and secret of each provider you set up:
+
+```bash
+openssl rand -hex 32   # SECRET_KEY
+```
+
+```
+SECRET_KEY=...
+GITHUB_OAUTH_CLIENT_ID=...
+GITHUB_OAUTH_CLIENT_SECRET=...
+GOOGLE_OAUTH_CLIENT_ID=...
+GOOGLE_OAUTH_CLIENT_SECRET=...
+```
+
+Leave `PUBLIC_URL` as it is: the production compose file overrides it with `https://SITE_ADDRESS`, so the callbacks above match, and the session cookie is `__Host-litfinder_session` (Secure, HttpOnly, SameSite=Lax). `deploy/deploy.sh` refuses to start anything if only one half of a provider's id and secret is set, or if `SECRET_KEY` is shorter than 32 characters while a provider is set. After filling them in, run `deploy/deploy.sh` again so the app picks them up.
+
 ## 5. Check it
 
-The health check should report `"status": "healthy"`, `"llm": {"status": "ok"}` under `checks`, and today's usage. If the LLM provider rejects the API key (wrong or expired), it answers 503 with `"status": "unhealthy"`, and `deploy/deploy.sh ps` shows the web container as unhealthy:
+The health check should report `"status": "healthy"`, `"llm": {"status": "ok"}` and `"db": {"status": "ok"}` under `checks`, and today's usage. If the LLM provider rejects the API key (wrong or expired) or the database doesn't answer, it answers 503 with `"status": "unhealthy"`, and `deploy/deploy.sh ps` shows the web container as unhealthy:
 
 ```bash
 curl https://YOUR_ADDRESS/api/health_check
 ```
 
 - Open `https://YOUR_ADDRESS` in a browser and run a search.
+- If you set up sign-in, `/api/me` shows `"accounts_enabled": true` and your providers:
+
+```bash
+curl https://YOUR_ADDRESS/api/me
+```
+
+- Then open `https://YOUR_ADDRESS/api/auth/github/login` (or `google`) in a browser to sign in once. It returns to the home page, and opening `https://YOUR_ADDRESS/api/me` in that browser then shows you as `user` (curl sends no session cookie, so it always shows `"user": null`).
+
+- Optionally, check that the agent's steps stream through Caddy. This runs one real agent search, so it spends API credit and counts toward `LIMIT_AGENT`. `--compressed` asks for compression the way a browser does; the response headers (`-i`) should show a `text/event-stream` content type and no `content-encoding`, and the events should appear one by one over several seconds, not all at the end:
+
+```bash
+curl -N -i --compressed -X POST https://YOUR_ADDRESS/api/agent-search/stream -H 'Content-Type: application/json' \
+  -d '{"query": "graph neural networks for drug discovery", "options": {"max_steps": 2}}'
+```
+
 - Without the token, `/mcp` answers 401:
 
 ```bash
@@ -173,6 +219,10 @@ claude mcp add --transport http litfinder-cloud https://YOUR_ADDRESS/mcp --heade
 | Status | `deploy/deploy.sh ps` |
 | Restart after a reboot | Automatic: Docker starts at boot and the containers use `restart: unless-stopped` |
 | Change the limits | Edit `LIMIT_*` in `backend/.env`, then `deploy/deploy.sh` |
+| Back up the database | Automatic: `deploy/deploy.sh` saves a `pg_dump` to `~/litfinder-backups` before every update and keeps the newest 7. They are on the instance's own disk, so also schedule EBS snapshots (EC2 → Lifecycle Manager) |
+| Restore a backup | Stop the app, so nothing writes to the database during the restore; restore in one transaction, so an error undoes all of it; then start the app again: `deploy/deploy.sh stop web`, then `deploy/deploy.sh exec -T db pg_restore -U litfinder -d litfinder --clean --if-exists --single-transaction < ~/litfinder-backups/FILE.dump`, then `deploy/deploy.sh start web`. `--clean` replaces only what the backup holds, so for a backup taken before an update that added tables, empty the database instead (after `stop web`), `deploy/deploy.sh exec -T db psql -U litfinder -d litfinder -c 'DROP SCHEMA public CASCADE; CREATE SCHEMA public'`, and restore without `--clean --if-exists`. The accounts and everything saved in them return to how they were at the backup. Sessions of accounts that existed at the backup keep working. Sessions of accounts created after it are signed out; signing in again brings back the person's account as it was at the backup, or starts a new, empty one if the backup has none |
+| Query the database | `deploy/deploy.sh exec db psql -U litfinder litfinder` (runs inside the container); its logs: `deploy/deploy.sh logs db` |
+| Roll back to an older commit | `git checkout COMMIT && deploy/deploy.sh`. If the newer version added a migration, the older one won't start on its schema: first undo it with the newer code, `deploy/deploy.sh exec web alembic -c backend/alembic.ini downgrade REVISION` (this deletes what the migration added), or restore the backup taken before the update |
 | Pause to save money | EC2 → Instances → Stop; Start it again later (the Elastic IP stays) |
 | Watch spending | AWS Budgets emails, the OpenAI usage page, and `usage` in `/api/health_check` |
 
@@ -180,8 +230,10 @@ claude mcp add --transport http litfinder-cloud https://YOUR_ADDRESS/mcp --heade
 
 - SSH accepts keys only (Ubuntu's default on EC2). If your IP changes, update the security group's SSH rule.
 - `backend/.env` and `deploy/.env` are ignored by git; never commit them. Rotate the API keys if you think they leaked.
-- The firewall (ufw) allows only SSH, HTTP and HTTPS. Docker-published ports bypass ufw, which is why the production compose file publishes only Caddy's.
-- The app has no user accounts. The usage limits cap what anyone can spend, but anyone can use the demo up to them.
+- The firewall (ufw) allows only SSH, HTTP and HTTPS. Docker-published ports bypass ufw, which is why the production compose file publishes only Caddy's. The database publishes no port at all.
+- Sign-in is optional. With it, sign-in uses OAuth with PKCE, the session cookie is `__Host-` prefixed, Secure, HttpOnly and SameSite=Lax, signed-in writes need a CSRF token and this site's `Origin`, and neither email addresses nor provider tokens are stored. The usage limits apply to everyone, signed in or not: they cap what anyone can spend, but anyone can use the demo up to them.
+- A session lasts 14 days from sign-in and only ever signs in the account it was made for, even after a restore. Signing out ends it in that browser only; to sign everyone out, change `SECRET_KEY` in `backend/.env` and run `deploy/deploy.sh`.
+- The backups in `~/litfinder-backups` hold the signed-in users' saved papers and searches, so keep them as private as `backend/.env`.
 
 ## 7. Automatic deployment (CI/CD)
 
@@ -189,9 +241,10 @@ claude mcp add --transport http litfinder-cloud https://YOUR_ADDRESS/mcp --heade
 
 | Job | What it does |
 |---|---|
-| `test` | Runs the offline test suite |
-| `docker` | Builds the production image and checks that the app starts in it |
-| `deploy` | On `main` only, after the other two pass: connects to the server over SSH, which fast-forwards to the commit and runs `deploy/deploy.sh`; then checks `/api/health_check` on the live site |
+| `test` | Checks the database migrations against the models, then runs the offline backend tests on PostgreSQL |
+| `frontend` | Typechecks, lints, tests and builds the React app in `web/` |
+| `docker` | Builds the production image and runs `deploy/smoke-test.sh` on it, with a stub LLM so nothing reaches a paid API: the app serves the frontend and the API; the agent's event stream passes through `deploy/Caddyfile` uncompressed and one event at a time, while the frontend's script comes back compressed; the agent starts no LLM call after the client disconnects; the app migrates a PostgreSQL database when it starts; and sign-in with a placeholder GitHub app starts with `state` and PKCE, without contacting GitHub |
+| `deploy` | On `main` only, after the other three pass: connects to the server over SSH, which fast-forwards to the commit and runs `deploy/deploy.sh`; then checks `/api/health_check` on the live site |
 
 So merging a pull request updates the site, and a commit that fails the tests or doesn't build is never deployed. The `deploy` job is skipped until you turn it on:
 
@@ -227,5 +280,12 @@ To pause automatic deployment, run `gh variable set DEPLOY_ENABLED --body false`
 | The browser can't connect | The security group doesn't allow 80/443, or the address doesn't resolve to the Elastic IP yet |
 | Certificate errors right after the first start | Caddy is still getting the certificate; check `deploy/deploy.sh logs caddy` |
 | The build is killed or the instance freezes | Out of memory: check that swap is on with `swapon --show` |
-| `web` keeps restarting | Check `deploy/deploy.sh logs web`, usually a missing `OPENAI_API_KEY` in `backend/.env` |
+| `web` keeps restarting | Check `deploy/deploy.sh logs web`, usually a missing `OPENAI_API_KEY` in `backend/.env`, or a database error at startup (`deploy/deploy.sh logs db`) |
+| `deploy/deploy.sh` says `POSTGRES_PASSWORD in deploy/.env must be 24+ letters and digits` | Add one before the database is first created: `echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)" >> deploy/.env` |
+| `deploy/deploy.sh` says `SITE_ADDRESS in deploy/.env must be a single address such as litfinder.example.com when sign-in is enabled` | With sign-in on, the app's `PUBLIC_URL` is `https://SITE_ADDRESS`, so set `SITE_ADDRESS` to the bare address, e.g. `litfinder.example.com` or `3-14-15-92.sslip.io`, without `https://`, a path or a second name |
+| `deploy/deploy.sh` says `SECRET_KEY in backend/.env must be at least 32 characters when sign-in is enabled` | An OAuth app is set in `backend/.env`: add one with `echo "SECRET_KEY=$(openssl rand -hex 32)" >> backend/.env`, or remove the OAuth lines |
+| Sign-in ends with "The provider didn't confirm your sign-in" (`?auth_error=provider`) | GitHub or Google refused the code, usually because the client secret is wrong; `deploy/deploy.sh logs web` has the provider's error code |
+| GitHub or Google shows an error about the redirect URI instead of its sign-in page, or a sign-in you didn't cancel ends at another address or with "Sign-in was cancelled" | The OAuth app's callback URL isn't exactly `https://YOUR_ADDRESS/api/auth/github/callback` (or `google`). GitHub may send the browser to the callback URL it has on file instead of showing an error |
+| Agent steps appear all at once, when the answer arrives | Something buffers or compresses the event stream: a proxy or CDN in front of the site, or a `deploy/Caddyfile` without its `@compressible` matcher. The `curl -N` check in [step 5](#5-check-it) shows whether events arrive one by one |
+| The health check answers 503 with `"db": {"status": "error"}` | The database container is down or rejects the app's password: `deploy/deploy.sh ps` and `deploy/deploy.sh logs db` |
 | "The public demo has used today's ..." | The daily limit was reached; it resets at 00:00 UTC, or raise `LIMIT_*` |

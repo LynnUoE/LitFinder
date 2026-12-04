@@ -1,10 +1,15 @@
-from flask import Flask, request, jsonify, send_from_directory, abort
+from flask import Flask, Response, request, jsonify, send_from_directory, abort, redirect
 from flask_cors import CORS
 import logging
 import os
+import posixpath
 import json
+import queue
+import select
+import socket
+import threading
 from datetime import datetime
-from typing import Dict, List, Any, Optional
+from typing import Dict, List, Any, Optional, Tuple
 import time
 
 # Import custom modules
@@ -12,15 +17,23 @@ from query_processor import create_query_processor
 from openalex_client import create_client
 from research_analyzer import create_analyzer
 from literature_searcher import create_literature_searcher, LiteratureSearcher
-from agent import ResearchAgent
-from health import LLMKeyCheck, create_check_client
+from agent import CANCELLED, ResearchAgent
+import auth
+import library
+from database import Database
+from health import DatabaseCheck, LLMKeyCheck, create_check_client
 from llm import DEFAULT_LLM_MODEL
+from oauth import OAuthHTTP, build_providers
 from usage_limits import Limit, UsageLimiter
 from werkzeug.middleware.proxy_fix import ProxyFix
+from werkzeug.exceptions import NotFound
 
 # Load environment variables
 from dotenv import load_dotenv
 load_dotenv()
+
+# Largest request body the app reads: far more than any of its JSON requests needs
+MAX_CONTENT_LENGTH = 2 * 1024 * 1024
 
 # Configuration
 class Config:
@@ -55,9 +68,10 @@ class Config:
     AGENT_RERANK = os.getenv("AGENT_RERANK", "false").lower() == "true"
     RESEARCHER_EMAIL = os.getenv("RESEARCHER_EMAIL", "research@example.com")
     OPENALEX_API_KEY = os.getenv("OPENALEX_API_KEY")  # Optional
-    # Relative paths resolve against this file, so the server can start from any cwd
-    STATIC_FOLDER = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                 os.getenv("STATIC_FOLDER", "../frontend"))
+    # The built React app (npm --prefix web run build). Relative paths resolve against this
+    # file, so the server can start from any cwd
+    STATIC_FOLDER = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                  os.getenv("STATIC_FOLDER") or "../web/dist"))
     CACHE_DURATION = int(os.getenv("CACHE_DURATION", "24"))  # Hours
     DEBUG = os.getenv("DEBUG", "False").lower() == "true"
     HOST = os.getenv("HOST", "0.0.0.0")
@@ -80,30 +94,49 @@ class Config:
     # /api/health_check asks the LLM provider whether it accepts the key (free, at most every 5 minutes)
     # and answers 503 if it doesn't. Turn off where the key is a placeholder, e.g. CI's image smoke test.
     LLM_HEALTH_CHECK = os.getenv("LLM_HEALTH_CHECK", "true").lower() == "true"
+    # PostgreSQL, e.g. postgresql://user:password@host:5432/name (docker compose sets it). Unset:
+    # the app keeps no data. The app brings the schema up to date when it starts.
+    DATABASE_URL = os.getenv("DATABASE_URL") or None
+    # Sign-in (optional; see the README's Accounts section). It is on with a database, a SECRET_KEY
+    # and at least one OAuth app. SECRET_KEY signs the session cookie: 32+ random characters.
+    SECRET_KEY = os.getenv("SECRET_KEY") or None
+    # The address people open the app at: scheme://host[:port], no path. OAuth callbacks go to
+    # {PUBLIC_URL}/api/auth/<provider>/callback, and signed-in writes must come from this origin.
+    # On https the session cookie is Secure and named __Host-litfinder_session.
+    PUBLIC_URL = os.getenv("PUBLIC_URL") or "http://localhost:5001"
+    # A GitHub OAuth App and a Google OAuth client ("Web application"). Not the MCP tools' GITHUB_TOKEN.
+    GITHUB_OAUTH_CLIENT_ID = os.getenv("GITHUB_OAUTH_CLIENT_ID") or None
+    GITHUB_OAUTH_CLIENT_SECRET = os.getenv("GITHUB_OAUTH_CLIENT_SECRET") or None
+    GOOGLE_OAUTH_CLIENT_ID = os.getenv("GOOGLE_OAUTH_CLIENT_ID") or None
+    GOOGLE_OAUTH_CLIENT_SECRET = os.getenv("GOOGLE_OAUTH_CLIENT_SECRET") or None
 
     @classmethod
     def validate(cls):
         """Validate required configuration"""
         if not cls.LLM_API_KEY:
             raise ValueError("OPENAI_API_KEY (or LLM_API_KEY) is required")
-        
-        if not os.path.isdir(cls.STATIC_FOLDER):
-            raise ValueError(f"Static folder does not exist: {cls.STATIC_FOLDER}")
+        auth.validate_accounts_config(cls)
 
-# Initialize Flask application
-app = Flask(__name__, static_folder=Config.STATIC_FOLDER)
+# Initialize Flask application. Our own routes serve the frontend, so there is no static route.
+app = Flask(__name__, static_folder=None)
 if Config.CORS_ORIGINS:
+    # Never with credentials, so other sites can't read /api/me (and its CSRF token) as the user
     CORS(app, origins=Config.CORS_ORIGINS)
 if Config.TRUST_PROXY:
     app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
+# Without SECRET_KEY the session is read-only (Flask's NullSession), and sign-in stays off
+app.config.update(SECRET_KEY=Config.SECRET_KEY, MAX_CONTENT_LENGTH=MAX_CONTENT_LENGTH,
+                  **auth.cookie_settings(Config.PUBLIC_URL))
 
-# Endpoint -> usage-limit bucket; endpoints not listed are free (static files, health check)
+# Endpoint -> usage-limit bucket; endpoints not listed are free (static files, health check,
+# and the accounts and library endpoints, which spend no API credit)
 LIMITED_ENDPOINTS = {
     'search_literature': 'search',
     'advanced_search': 'search',
     'interdisciplinary_search': 'search',
     'process_query': 'search',
     'agent_search': 'agent',
+    'agent_search_stream': 'agent',
     'analyze_publication': 'analyze',
     'get_publication_details': 'details',
 }
@@ -119,6 +152,44 @@ llm_key_check: Optional[LLMKeyCheck] = LLMKeyCheck(
     lambda: create_check_client(Config.LLM_API_KEY, Config.LLM_BASE_URL)
 ) if Config.LLM_HEALTH_CHECK and Config.LLM_API_KEY else None
 
+# The database, if one is configured. Creating it doesn't connect; initialize_app migrates it.
+db: Optional[Database] = Database(Config.DATABASE_URL) if Config.DATABASE_URL else None
+db_check: Optional[DatabaseCheck] = DatabaseCheck(db.ping, redact=db.redact) if db else None
+
+# Accounts: sign-in with GitHub or Google (/api/me, /api/auth/*; see auth.py), and a signed-in
+# user's saved papers, collections, history and agent answers (see library.py)
+app.extensions["litfinder_accounts"] = auth.AccountsState(
+    db=db,
+    providers=build_providers(Config.GITHUB_OAUTH_CLIENT_ID, Config.GITHUB_OAUTH_CLIENT_SECRET,
+                              Config.GOOGLE_OAUTH_CLIENT_ID, Config.GOOGLE_OAUTH_CLIENT_SECRET),
+    public_url=Config.PUBLIC_URL,
+    http=OAuthHTTP())
+app.register_blueprint(auth.bp)
+app.register_blueprint(library.bp)
+
+
+@app.before_request
+def reject_large_bodies():
+    """
+    413 before a view reads a body over MAX_CONTENT_LENGTH (some views would turn it into a 500).
+    A chunked body has no Content-Length, so it is read here, at most MAX_CONTENT_LENGTH bytes of
+    it, and kept for the view; one that reaches the limit counts as too large.
+    """
+    if request.content_length is not None:
+        if request.content_length > MAX_CONTENT_LENGTH:
+            abort(413)
+    elif 'chunked' in request.headers.get('Transfer-Encoding', '').lower():
+        if len(request.get_data(cache=True)) >= MAX_CONTENT_LENGTH:
+            abort(413)
+
+
+@app.after_request
+def no_store_api(response):
+    """API answers are per user (and /api/me carries the CSRF token), so no cache keeps them"""
+    if request.path.startswith('/api/'):
+        response.headers.setdefault('Cache-Control', 'no-store')
+    return response
+
 
 @app.before_request
 def enforce_usage_limits():
@@ -130,7 +201,8 @@ def enforce_usage_limits():
     if blocked is None:
         return None
     logger.warning(f"Usage limit hit: {bucket} from {request.remote_addr}")
-    response = jsonify({'status': 'error', 'message': blocked.message, 'retry_after': blocked.retry_after})
+    response = jsonify({'status': 'error', 'message': blocked.message, 'code': 'rate_limited',
+                        'retry_after': blocked.retry_after})
     response.status_code = 429
     response.headers['Retry-After'] = str(blocked.retry_after)
     return response
@@ -141,6 +213,8 @@ logging.basicConfig(
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
 )
 logger = logging.getLogger('api_server')
+# The dev server logs each request's URL: never the code or state of a sign-in callback
+logging.getLogger('werkzeug').addFilter(auth.RedactOAuthParams())
 
 # Initialize literature searcher (main component that orchestrates the others)
 literature_searcher: Optional[LiteratureSearcher] = None
@@ -193,34 +267,196 @@ request_stats = {
     'total_requests': 0,
     'successful_requests': 0,
     'failed_requests': 0,
+    # Agent streams the client left (Cancel, another page, a closed tab) before the answer
+    'cancelled_requests': 0,
     'average_response_time': 0
 }
+# The agent routes update request_stats from several threads (a stream's worker thread among them)
+stats_lock = threading.Lock()
 
-# API Routes
+# Agent streams send a comment after this many seconds without an event, so proxies and
+# browsers keep the connection open while an LLM call runs
+STREAM_HEARTBEAT_SECONDS = 15
+# Agent searches running at once, streamed or not. Each holds a gunicorn thread (16 in the
+# Dockerfile), so the rest stay free for pages, other API calls and the health check.
+MAX_CONCURRENT_AGENT_RUNS = 6
+agent_slots = threading.BoundedSemaphore(MAX_CONCURRENT_AGENT_RUNS)
+# Longest agent search query, the same limit as the web app's search box
+MAX_AGENT_QUERY_CHARS = 1000
+# The last event of an agent stream that failed unexpectedly; the exception text goes to the log only
+AGENT_STREAM_ERROR = {'status': 'error', 'message': 'The agent stopped unexpectedly. Please try again.'}
+
+
+def count_result(success: bool, elapsed: float, cancelled: bool = False) -> None:
+    """Record a finished agent search in request_stats (a cancelled one is not a failure)"""
+    with stats_lock:
+        key = 'cancelled_requests' if cancelled else 'successful_requests' if success else 'failed_requests'
+        request_stats[key] += 1
+        total = max(request_stats['total_requests'], 1)
+        request_stats['average_response_time'] = (
+            (request_stats['average_response_time'] * (total - 1) + elapsed) / total)
+
+
+def client_gone(sock: Any) -> bool:
+    """
+    Whether the client has closed the connection `sock`, checked without blocking: the socket
+    is readable and a peek finds the end of the stream, or the peer reset it.
+
+    Call it only once the request body has been read, so that bytes waiting on the socket mean
+    the client sent more (it is still there). No socket, or one that can't be peeked at (an
+    ssl.SSLSocket refuses MSG_PEEK), also counts as still there.
+    """
+    if sock is None:
+        return False
+    try:
+        if hasattr(select, 'poll'):  # poll(), unlike select(), takes any file descriptor number
+            poller = select.poll()
+            poller.register(sock, select.POLLIN)
+            readable = bool(poller.poll(0))
+        else:
+            readable = bool(select.select([sock], [], [], 0)[0])
+        # MSG_DONTWAIT keeps the peek from blocking on a blocking socket (gunicorn's are), should
+        # another reader take the bytes between the poll and the peek
+        return readable and sock.recv(1, socket.MSG_PEEK | getattr(socket, 'MSG_DONTWAIT', 0)) == b''
+    except (BlockingIOError, TimeoutError, ValueError, TypeError):
+        return False  # Nothing to read after all, or a socket that poll() or MSG_PEEK can't take
+    except OSError:
+        return True  # Reset by the peer, or the like
+
+
+def busy_response():
+    """503 when every agent slot is taken; the client may try again shortly"""
+    with stats_lock:
+        request_stats['failed_requests'] += 1
+    response = jsonify({
+        'status': 'error',
+        'code': 'busy',
+        'retry_after': 30,
+        'message': 'Too many agent searches are running right now. Please try again in a minute.'
+    })
+    response.status_code = 503
+    response.headers['Retry-After'] = '30'
+    return response
+
+
+def parse_agent_request(data: Any) -> Tuple[Optional[str], Optional[int], Optional[Any]]:
+    """
+    Validate an agent search request body (shared by the JSON and the streaming endpoint).
+    Returns (query, max_steps, None), or (None, None, error_response) for a 400.
+    """
+    def invalid(message: str):
+        with stats_lock:
+            request_stats['failed_requests'] += 1
+        return None, None, (jsonify({'status': 'error', 'message': message}), 400)
+
+    query = data.get('query') if isinstance(data, dict) else None
+    if query is None or (isinstance(query, str) and not query.strip()):
+        return invalid('Missing query parameter')
+    # Every LLM step resends the query, so its length bounds what one counted search can cost
+    if not isinstance(query, str) or len(query) > MAX_AGENT_QUERY_CHARS:
+        return invalid(f'query must be text of at most {MAX_AGENT_QUERY_CHARS} characters')
+    options = data.get('options') or {}
+    if not isinstance(options, dict):
+        return invalid('options must be an object')
+    max_steps = options.get('max_steps')
+    if max_steps is not None and (not isinstance(max_steps, int) or isinstance(max_steps, bool)):
+        return invalid('options.max_steps must be an integer')
+    return query, max_steps, None
+
+
+def log_agent_result(query: Any, result: Dict) -> None:
+    if result['status'] == 'success':
+        agent = result['agent']
+        logger.info(
+            f"Agent search successful: '{str(query)[:50]}...' - {len(result['results'])} results, "
+            f"{agent['usage']['llm_calls']} LLM calls, {len(agent['trace'])} tool calls"
+        )
+    else:
+        logger.error(f"Agent search failed: '{str(query)[:50]}...' - {result.get('message')}")
+
+# Sent with the React app's HTML shell. Scripts come only from this origin; styles and fonts also
+# from the Font Awesome and Google Fonts CDNs; images also from GitHub's and Google's avatar hosts.
+CONTENT_SECURITY_POLICY = (
+    "default-src 'self'; script-src 'self'; "
+    "style-src 'self' https://cdnjs.cloudflare.com https://fonts.googleapis.com; "
+    "font-src 'self' https://cdnjs.cloudflare.com https://fonts.gstatic.com; "
+    "img-src 'self' data: https://avatars.githubusercontent.com https://*.googleusercontent.com; "
+    "connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+
+# The old multi-page app's URLs and the routes that replaced them
+LEGACY_PAGES = {'/index.html': '/', '/result.html': '/results',
+                '/publication.html': '/paper', '/saved.html': '/saved'}
+
+
+# Frontend routes
+@app.route('/index.html')
+@app.route('/result.html')
+@app.route('/publication.html')
+@app.route('/saved.html')
+def legacy_page():
+    """Redirect the multi-page app's URLs, so old links and bookmarks keep working"""
+    query = request.query_string.decode('utf-8', 'replace')
+    target = LEGACY_PAGES[request.path]
+    # The targets are fixed paths, so this can't redirect to another site
+    return redirect(f'{target}?{query}' if query else target, code=301)
+
 @app.route('/')
 def index():
-    """Serve the main index page"""
-    return send_from_directory(app.static_folder, 'index.html')
+    """Serve the React app's HTML shell"""
+    return spa_shell()
 
 @app.route('/<path:path>')
 def static_files(path):
-    """Serve static files"""
+    """Serve the built frontend's files, and the HTML shell for client-side routes"""
+    if path == 'api' or path.startswith('api/'):
+        abort(404)  # Unknown API paths (and GETs of POST-only ones) get JSON, never the page
+    # Vite puts a content hash in every file name under assets/, so they never change.
+    # send_from_directory resolves '.', '..' and a trailing slash, so judge the file it opens:
+    # /assets/../index.html is index.html, not a hashed asset
+    immutable = posixpath.normpath(path).startswith('assets/')
     try:
-        return send_from_directory(app.static_folder, path)
-    except:
-        # If the file doesn't exist, return the index for client-side routing
-        return send_from_directory(app.static_folder, 'index.html')
+        response = send_from_directory(Config.STATIC_FOLDER, path,
+                                       max_age=31536000 if immutable else None)
+    except NotFound:
+        if immutable or '.' in path.rsplit('/', 1)[-1]:
+            raise  # A missing file is a real 404
+        return spa_shell()  # A client-side route such as /results or /paper
+    if response.mimetype == 'text/html':
+        # index.html under another spelling, such as /index.html/: it gets the shell's headers,
+        # so no URL serves the app without its CSP
+        return with_shell_headers(response)
+    if immutable:
+        response.cache_control.immutable = True
+    return response
+
+def spa_shell():
+    """index.html, revalidated on every load so a new deploy's asset names are picked up"""
+    try:
+        response = send_from_directory(Config.STATIC_FOLDER, 'index.html')
+    except NotFound:
+        return Response("The frontend isn't built. Run: npm --prefix web ci && npm --prefix web run build "
+                        "(or use the dev server at http://localhost:5173).\n", status=503, mimetype='text/plain')
+    return with_shell_headers(response)
+
+def with_shell_headers(response):
+    response.cache_control.no_cache = True
+    response.headers['Content-Security-Policy'] = CONTENT_SECURITY_POLICY
+    return response
 
 @app.route('/api/health_check')
 def health_check():
-    """Health check endpoint for monitoring: 503 when the LLM provider rejects the API key"""
+    """
+    Health check endpoint for monitoring: 503 when the LLM provider rejects the API key or the
+    database (if one is configured) doesn't answer
+    """
     llm = llm_key_check.status() if llm_key_check else {'status': 'not_checked'}
-    healthy = llm['status'] != 'invalid_key'
+    database = db_check.status() if db_check else {'status': 'not_configured'}
+    healthy = llm['status'] != 'invalid_key' and database['status'] != 'error'
     return jsonify({
         'status': 'healthy' if healthy else 'unhealthy',
         'timestamp': datetime.now().isoformat(),
         'version': '1.0.0',
-        'checks': {'llm': llm},
+        'checks': {'llm': llm, 'db': database},
         'stats': request_stats,
         'usage': usage_limiter.usage() if usage_limiter else None
     }), 200 if healthy else 503
@@ -300,6 +536,11 @@ def search_literature():
         
         # Add response time to result
         result['response_time'] = elapsed_time
+
+        # A signed-in user's search goes into their history. Best-effort: it never raises, and
+        # the response is the same either way.
+        if result['status'] == 'success':
+            library.record_search('search', query, options, len(result.get('results', [])))
         
         return result_response(result)
         
@@ -586,60 +827,148 @@ def agent_search():
     Agentic literature search: the LLM chooses which search tools to call
     
     Expects JSON with:
-    - query: Natural language query describing research interests
+    - query: Natural language query describing research interests (at most 1000 characters)
     - options.max_steps: Optional cap on LLM calls (2-10)
     """
     start_time = time.time()
-    request_stats['total_requests'] += 1
-    
+    with stats_lock:
+        request_stats['total_requests'] += 1
+    query, max_steps, error = parse_agent_request(request.get_json(silent=True))
+    if error:
+        return error
+
+    slots = agent_slots
+    if not slots.acquire(blocking=False):
+        return busy_response()
     try:
-        data = request.json
-        if not data or not str(data.get('query', '')).strip():
-            request_stats['failed_requests'] += 1
-            return jsonify({
-                'status': 'error',
-                'message': 'Missing query parameter'
-            }), 400
-        
-        query = data['query']
-        options = data.get('options') or {}
-        max_steps = options.get('max_steps')
-        if max_steps is not None and (not isinstance(max_steps, int) or isinstance(max_steps, bool)):
-            request_stats['failed_requests'] += 1
-            return jsonify({
-                'status': 'error',
-                'message': 'options.max_steps must be an integer'
-            }), 400
-        
         result = get_research_agent().run(query, max_steps=max_steps)
-        
-        if result['status'] == 'success':
-            agent = result['agent']
-            logger.info(
-                f"Agent search successful: '{query[:50]}...' - {len(result['results'])} results, "
-                f"{agent['usage']['llm_calls']} LLM calls, {len(agent['trace'])} tool calls"
-            )
-            request_stats['successful_requests'] += 1
-        else:
-            logger.error(f"Agent search failed: '{query[:50]}...' - {result.get('message')}")
-            request_stats['failed_requests'] += 1
-        
+        log_agent_result(query, result)
         elapsed_time = time.time() - start_time
-        request_stats['average_response_time'] = (
-            (request_stats['average_response_time'] * (request_stats['total_requests'] - 1) + elapsed_time) / 
-            request_stats['total_requests']
-        )
+        count_result(result['status'] == 'success', elapsed_time)
         result['response_time'] = elapsed_time
-        
         return result_response(result)
-        
+
     except Exception as e:
         logger.exception(f"Error processing agent search request: {str(e)}")
-        request_stats['failed_requests'] += 1
+        count_result(False, time.time() - start_time)
         return jsonify({
             'status': 'error',
             'message': f'An error occurred while processing your request: {str(e)}'
         }), 500
+    finally:
+        slots.release()
+
+@app.route('/api/agent-search/stream', methods=['POST'])
+def agent_search_stream():
+    """
+    Agent search that streams its steps as Server-Sent Events
+
+    Takes the same JSON as /api/agent-search. Before the stream starts, errors are JSON (400,
+    429, 503 busy). The stream sends run_started, step_started, llm_finished, tool_started and
+    tool_finished events as the agent works, and ends with a result event carrying the body
+    /api/agent-search would return (or an error event if the run failed unexpectedly). For a
+    signed-in user a successful run is saved first, and the result's run_id is its id (else null).
+    When the client goes away, the agent stops before its next LLM call.
+    """
+    start_time = time.time()
+    with stats_lock:
+        request_stats['total_requests'] += 1
+    query, max_steps, error = parse_agent_request(request.get_json(silent=True))
+    if error:
+        return error
+    try:
+        agent = get_research_agent()  # Before taking a slot, so a failure here can't leak one
+        # The worker thread can't read the session, so it gets the session's account (from the
+        # signed cookie alone, without a query; record_agent_run checks it against the database)
+        # and the database now
+        account = auth.session_account()
+        database = auth.accounts().db if account is not None else None
+    except Exception:
+        count_result(False, time.time() - start_time)
+        raise  # The generic JSON 500
+    slots = agent_slots  # Release the semaphore we acquired, even if a test replaces the global
+    if not slots.acquire(blocking=False):
+        return busy_response()
+    events: queue.Queue = queue.Queue()
+    stop = threading.Event()
+    # The client's connection, which gunicorn and the Werkzeug dev server put in the environ.
+    # get_json has read the whole body, so client_gone can tell a closed connection from more data.
+    connection = request.environ.get('gunicorn.socket', request.environ.get('werkzeug.socket'))
+
+    def should_stop() -> bool:
+        # The agent checks this before each LLM call, the only point where stopping saves money.
+        # It looks at the connection itself rather than waiting for a write to fail: the first
+        # write after a disconnect usually succeeds, so that alone lets one more LLM call start.
+        # Peeking from the agent's thread while the request thread writes is safe (the OS
+        # handles each direction of a socket separately).
+        return stop.is_set() or client_gone(connection)
+
+    def work():
+        # Runs on its own thread, outside the request context: it uses only what it captured
+        try:
+            result = agent.run(query, max_steps=max_steps, on_event=lambda name, data: events.put((name, data)),
+                               should_stop=should_stop)
+            # The client left: what visitors do every day, so neither an error in the log (with
+            # their query) nor a failure in the stats
+            cancelled = result['status'] != 'success' and result.get('message') == CANCELLED
+            if cancelled:
+                logger.info("Agent search cancelled: the client went away")
+            else:
+                log_agent_result(query, result)
+            result.pop('http_status', None)
+            result['response_time'] = time.time() - start_time
+            run_id = None
+            if result['status'] == 'success' and database is not None:
+                # Saved before the result event goes out, so the client can use its run_id at once.
+                # A failure is logged and gives run_id None: the answer is delivered either way.
+                run_id = library.record_agent_run(database, account, query, result)
+            result['run_id'] = run_id
+            count_result(result['status'] == 'success', result['response_time'], cancelled=cancelled)
+            events.put(('result', result))
+        except Exception:
+            logger.exception("Agent stream failed")
+            count_result(False, time.time() - start_time)
+            events.put(('error', AGENT_STREAM_ERROR))
+        finally:
+            slots.release()
+            events.put(None)
+
+    try:
+        threading.Thread(target=work, name='agent-stream', daemon=True).start()
+    except BaseException:
+        slots.release()
+        count_result(False, time.time() - start_time)
+        raise
+
+    def stream():
+        try:
+            yield ': stream opened\n\n'  # Sends the headers to the client at once
+            while True:
+                try:
+                    item = events.get(timeout=STREAM_HEARTBEAT_SECONDS)
+                except queue.Empty:
+                    yield ': ping\n\n'
+                    continue
+                if item is None:
+                    return
+                name, payload = item
+                try:
+                    # ASCII-only JSON always encodes, even when upstream data holds a lone surrogate
+                    data = json.dumps(payload, default=str)
+                except Exception:
+                    # result or error must still be the last event
+                    logger.exception(f"Could not serialise the agent stream's {name} event")
+                    yield f"event: error\ndata: {json.dumps(AGENT_STREAM_ERROR)}\n\n"
+                    return
+                yield f"event: {name}\ndata: {data}\n\n"
+        finally:
+            # The run finished, or a write to the client failed (the server then closes the
+            # generator): either way the agent stops before its next LLM call. This is how a
+            # disconnect is noticed when should_stop can't check the connection (e.g. TLS).
+            stop.set()
+
+    return Response(stream(), mimetype='text/event-stream',
+                    headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'})
 
 @app.route('/api/process-query', methods=['POST'])
 def process_query():
@@ -704,6 +1033,33 @@ def process_query():
         }), 500
 
 # Error handlers
+@app.errorhandler(401)
+def unauthorized(error):
+    """Handle 401 errors"""
+    return jsonify({
+        'status': 'error',
+        'code': 'unauthenticated',
+        'message': 'Sign in to continue'
+    }), 401
+
+@app.errorhandler(403)
+def forbidden(error):
+    """Handle 403 errors"""
+    return jsonify({
+        'status': 'error',
+        'code': 'forbidden',
+        'message': 'Forbidden'
+    }), 403
+
+@app.errorhandler(413)
+def request_too_large(error):
+    """Handle 413 errors: a request body over MAX_CONTENT_LENGTH"""
+    return jsonify({
+        'status': 'error',
+        'code': 'too_large',
+        'message': f'The request body is too large (at most {MAX_CONTENT_LENGTH // (1024 * 1024)} MB)'
+    }), 413
+
 @app.errorhandler(404)
 def not_found(error):
     """Handle 404 errors"""
@@ -714,11 +1070,15 @@ def not_found(error):
 
 @app.errorhandler(405)
 def method_not_allowed(error):
-    """Handle 405 errors"""
-    return jsonify({
+    """Handle 405 errors, keeping the Allow header that lists the valid methods"""
+    response = jsonify({
         'status': 'error',
         'message': 'Method not allowed'
-    }), 405
+    })
+    response.status_code = 405
+    if getattr(error, 'valid_methods', None):
+        response.headers['Allow'] = ', '.join(sorted(error.valid_methods))
+    return response
 
 @app.errorhandler(408)
 def request_timeout(error):
@@ -742,7 +1102,19 @@ def initialize_app():
     try:
         # Validate configuration
         Config.validate()
-        
+
+        # Apply new database migrations. Several processes starting at once take turns (an
+        # advisory lock in migrations/env.py), and a failed migration rolls back and stops startup.
+        if db is not None:
+            revision = db.upgrade_schema()
+            logger.info(f"Database schema is at revision {revision}")
+
+        # The API works without the frontend build, so only warn
+        if not os.path.isfile(os.path.join(Config.STATIC_FOLDER, 'index.html')):
+            logger.warning(f"No frontend build in {Config.STATIC_FOLDER}: run npm --prefix web ci && "
+                           "npm --prefix web run build, or use the Vite dev server (and remove an old "
+                           "STATIC_FOLDER=../frontend line from backend/.env)")
+
         # Initialize literature searcher (this will initialize all other components)
         searcher = get_literature_searcher()
 
@@ -755,7 +1127,9 @@ def initialize_app():
         logger.info("Application initialized successfully")
         return True
     except Exception as e:
-        logger.error(f"Error initializing application: {str(e)}")
+        # A database error can quote the database URL; never log its password
+        message = db.redact(str(e)) if db else str(e)
+        logger.error(f"Error initializing application: {message}")
         return False
 
 # Main entry point

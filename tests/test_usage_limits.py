@@ -71,7 +71,10 @@ def test_api_returns_429_with_retry_after(monkeypatch):
         "/api/agent-search", json={"query": "gnn"}, environ_base={"REMOTE_ADDR": "127.0.0.1"})
     assert response.status_code == 429
     assert response.headers["Retry-After"] == str(HOUR)
-    assert "1 agent searches per hour" in response.get_json()["message"]
+    body = response.get_json()
+    assert "1 agent searches per hour" in body["message"]
+    assert body["code"] == "rate_limited"
+    assert body["retry_after"] == HOUR
 
     # Free endpoints are never limited
     monkeypatch.setattr(api_server, "llm_key_check", None)  # Don't contact the LLM provider

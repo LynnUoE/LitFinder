@@ -1,8 +1,10 @@
 # CI on every pull request and push to main; CD to the EC2 server after CI passes on main.
 #
-#   test    offline unit tests (fake LLM / OpenAlex / GitHub clients, so no secrets)
-#   docker  build the production image and check that the app starts in it
-#   deploy  main only: the server pulls this commit and rebuilds (docs/deploy-ec2.md, "Automatic deployment")
+#   test      offline unit tests (fake LLM / OpenAlex / GitHub clients, so no secrets) on
+#             PostgreSQL, after checking the database migrations against the models
+#   frontend  typecheck, lint, test and build the React app in web/
+#   docker    build the production image and check that the app starts in it (deploy/smoke-test.sh)
+#   deploy    main only: the server pulls this commit and rebuilds (docs/deploy-ec2.md, "Automatic deployment")
 name: CI/CD
 
 on:
@@ -22,6 +24,20 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    services:
+      # The production database engine, so the tests catch what SQLite (the local default) misses
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: litfinder
+          POSTGRES_PASSWORD: litfinder
+          POSTGRES_DB: litfinder_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U litfinder -d litfinder_test"
+          --health-interval 5s --health-timeout 3s --health-retries 20
+    env:
+      TEST_DATABASE_URL: postgresql+psycopg://litfinder:litfinder@localhost:5432/litfinder_test
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -35,10 +51,43 @@ jobs:
         run: |
           grep -v '^sentence-transformers' requirements.txt > "$RUNNER_TEMP/requirements-ci.txt"
           pip install -r "$RUNNER_TEMP/requirements-ci.txt" "pytest>=8.0"
+      - name: Check the migrations against the models
+        # Upgrade, compare the schema with the models, and check that downgrading and upgrading again work
+        env:
+          DATABASE_URL: postgresql+psycopg://litfinder:litfinder@localhost:5432/litfinder_test
+        run: |
+          alembic -c backend/alembic.ini upgrade head
+          alembic -c backend/alembic.ini check
+          alembic -c backend/alembic.ini downgrade base
+          alembic -c backend/alembic.ini upgrade head
       - name: Run the tests
         run: pytest -q
       - name: Check the deploy scripts' syntax
         run: for script in deploy/*.sh; do bash -n "$script"; done
+
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: web/.nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Lint
+        run: npm run lint
+      - name: Run the tests
+        run: npm test
+      - name: Build
+        run: npm run build
 
   docker:
     runs-on: ubuntu-latest
@@ -54,20 +103,11 @@ jobs:
           load: true
           cache-from: type=gha
           cache-to: type=gha,mode=max
-      - name: Start the app and wait for its health check
-        run: |
-          docker run -d --name litfinder -p 127.0.0.1:5001:5001 \
-            -e OPENAI_API_KEY=ci-placeholder -e LLM_HEALTH_CHECK=false \
-            -e HOST=0.0.0.0 -e DEBUG=false litfinder:ci
-          for attempt in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:5001/api/health_check; then exit 0; fi
-            sleep 2
-          done
-          docker logs litfinder
-          exit 1
+      - name: Start the app in the image and check it
+        run: deploy/smoke-test.sh litfinder:ci
 
   deploy:
-    needs: [test, docker]
+    needs: [test, frontend, docker]
     # Off until the repository variable DEPLOY_ENABLED is "true", so CI works before the server is set up
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
     runs-on: ubuntu-latest
