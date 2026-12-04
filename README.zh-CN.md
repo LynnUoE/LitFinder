@@ -6,6 +6,11 @@
 
 LitFinder 是一个基于大语言模型的学术文献检索系统。用自然语言描述你要找的内容，比如 *"检测 LLM 输出幻觉的方法，特别是基于检索的方法"*，它会在 [OpenAlex](https://openalex.org)（收录 3 亿多篇学术作品的开放目录）中找到相关论文和研究者。
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/figures/home-dark.png">
+  <img alt="LitFinder 首页：标题“Find the papers that actually matter”，下方是带 Search/Agent 切换和 Filters 按钮的搜索框，再往下是五个示例查询。" src="docs/figures/home-light.png">
+</picture>
+
 这个项目最初是我在爱丁堡大学（School of Informatics）的本科毕业设计，之后加入了 LLM 工具调用相关的能力：
 
 - **流水线检索**：OpenAlex **语义搜索**按意思找论文，**引文扩展**补上它们引用的奠基性论文，再用 **cross-encoder reranker** 按与需求的相关度排序。LLM 会先用 **Structured Outputs**（Pydantic schema 约束输出）阅读需求，识别日期范围等限制条件。
@@ -447,7 +452,7 @@ pytest                      # 后端
 npm --prefix web test       # 前端（先运行 npm --prefix web ci）
 ```
 
-648 个后端测试离线运行，大约 4 秒完成（其中 13 个检查 PostgreSQL 的行锁，在默认的 SQLite 上跳过），用假的 LLM、OpenAlex、reranker、流水线检索器和 OAuth 客户端替代真实服务。测试不使用 `backend/.env` 里的 LLM 和 OpenAlex key，并把 LLM 指向本机一个没有服务监听的端口，因此不会花费 API 额度。389 个前端测试（Vitest 和 React Testing Library）在 jsdom 中运行，`fetch` 被替换成测试桩，大约 7 秒完成。覆盖范围：
+648 个后端测试离线运行，大约 4 秒完成（其中 13 个检查 PostgreSQL 的行锁，在默认的 SQLite 上跳过），用假的 LLM、OpenAlex、reranker、流水线检索器和 OAuth 客户端替代真实服务。测试不使用 `backend/.env` 里的 LLM 和 OpenAlex key，并把 LLM 指向本机一个没有服务监听的端口，因此不会花费 API 额度。390 个前端测试（Vitest 和 React Testing Library）在 jsdom 中运行，`fetch` 被替换成测试桩，大约 7 秒完成。覆盖范围：
 
 - 检索：语义搜索、关键词检索式融合、重复论文合并、过滤条件、重排、引用先验、引文扩展、各策略的默认配置、OpenAlex 额度用尽和请求超时、不暴露 API key 的 OpenAlex 请求错误
 - 评测指标
