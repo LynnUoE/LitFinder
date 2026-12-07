@@ -25,6 +25,8 @@ export const STORAGE_KEYS = {
   pendingSave: 'litfinder_pending_save',
   /** sessionStorage: the keys of the cached results (resultCacheKey), oldest first */
   cachedResults: 'litfinder_cached_results',
+  /** localStorage: 'light' or 'dark' when the visitor picked the theme the system doesn't use (lib/theme.ts) */
+  theme: 'litfinder_theme',
 } as const
 
 const RESULT_PREFIX = 'litfinder_result:'

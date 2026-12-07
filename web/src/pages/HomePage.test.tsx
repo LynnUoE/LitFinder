@@ -4,7 +4,7 @@ import type { HealthResult } from '../api/types'
 import { MODE_HELP } from '../components/SearchForm'
 import { STORAGE_KEYS } from '../lib/storage'
 import { setCsrfToken } from '../api/client'
-import { historyEntry, meGithub } from '../test/fixtures'
+import { historyEntry, meGithub, meSignedOut } from '../test/fixtures'
 import { json, mockApi } from '../test/mockApi'
 import { renderPage } from '../test/renderPage'
 import { HomePage } from './HomePage'
@@ -32,11 +32,25 @@ describe('HomePage', () => {
     expect(document.title).toBe('LitFinder · Find research papers')
     expect(box()).toHaveFocus()
     expect(modeHelp()).toHaveTextContent(MODE_HELP.search)
-    expect(screen.getAllByRole('heading', { level: 3 }).map((h) => h.textContent)).toEqual([
+    // Both modes with their steps, then the facts (no accounts on this server: nothing about signing in)
+    const how = within(screen.getByRole('region', { name: 'How it works' }))
+    expect(how.getAllByRole('heading', { level: 3 }).map((h) => h.textContent)).toEqual([
+      'Search',
+      'Agent',
+      '300M+ scholarly works',
+      'No account needed',
+      'Open source',
+    ])
+    expect(how.getAllByRole('heading', { level: 4 }).map((h) => h.textContent)).toEqual([
       'Understands your request',
       'Searches by meaning',
       'Ranks by meaning',
+      'Runs the searches itself',
+      'Reads and follows leads',
+      'Looks up researchers',
+      'Explains each pick',
     ])
+    expect(how.queryByText(/Sign in to keep them/)).not.toBeInTheDocument()
     await waitFor(() => expect(calls).toHaveLength(1))
     await new Promise((resolve) => setTimeout(resolve, 10))
     expect(calls).toHaveLength(1)
@@ -151,6 +165,17 @@ describe('HomePage', () => {
   })
 })
 
+describe('HomePage: where accounts are on', () => {
+  it('tells a signed-out visitor what signing in adds', () => {
+    healthy()
+    renderPage(<HomePage />, { me: meSignedOut })
+    const fact = screen.getByRole('heading', { name: 'No account needed' }).parentElement!
+    expect(fact).toHaveTextContent(
+      'Search freely; papers you save stay in this browser. Sign in to keep them in collections, along with your search history.',
+    )
+  })
+})
+
 describe('HomePage: signed in', () => {
   afterEach(() => setCsrfToken(null))
 
@@ -186,6 +211,9 @@ describe('HomePage: signed in', () => {
     expect(chips[0]).toHaveAttribute('href', '/results?q=who+works+on+RAG%3F&mode=agent&run=4')
     expect(chips[1]).toHaveAttribute('href', '/results?q=graph+neural+networks&from=2019&oa=1')
     expect(within(block).getByRole('link', { name: 'See all' })).toHaveAttribute('href', '/history')
+    // The facts speak of the account, not of this browser
+    expect(screen.getByRole('heading', { name: 'Kept in your account' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'No account needed' })).not.toBeInTheDocument()
     expect(screen.queryByText('from this browser')).not.toBeInTheDocument()
     expect(calls.find((c) => c.path === '/api/history')?.query.toString()).toBe('limit=30')
   })

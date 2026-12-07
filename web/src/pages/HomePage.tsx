@@ -49,87 +49,174 @@ export function HomePage() {
 
   return (
     <>
-      <section className="hero">
-        <div className="container narrow">
-          <h1>
-            Find the papers that <span className="grad">actually matter</span>
-          </h1>
-          <p>
-            Describe what you're researching in plain language. LitFinder turns it into focused searches over 300M+
-            scholarly works and ranks what it finds by how well each paper matches.
-          </p>
-        </div>
-      </section>
-
-      <section className="home-search">
-        <div className="container narrow">
-          <SearchForm
-            ref={box}
-            autoFocus
-            onModeChange={setMode}
-            notice={health && <HealthBanner problem={health} />}
-          />
-          <p className="mode-help" id="mode-help">
-            {MODE_HELP[mode]}
-          </p>
-
-          {/* Once it is known who is signed in: the account's history, else this browser's searches */}
-          {me && (me.user ? <AccountRecent key={me.user.id} /> : <BrowserRecent />)}
-
-          <div className="suggestions">
-            <h2>Try an example</h2>
-            <div className="chip-row" id="examples">
-              {EXAMPLES.map((example) => (
-                <button
-                  key={example.query}
-                  type="button"
-                  className="chip"
-                  onClick={() => box.current?.setQuery(example.query, example.mode)}
-                >
-                  <Icon name={example.mode === 'agent' ? 'fas fa-wand-magic-sparkles' : 'fas fa-magnifying-glass'} />{' '}
-                  {example.query}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section className="how">
-        <div className="container">
-          <h2>How it works</h2>
-          <div className="how-grid">
-            <div className="how-card">
-              <div className="step">1</div>
-              <h3>Understands your request</h3>
-              <p>
-                An LLM reads your description and picks up any constraints you mention, such as a date range.
-              </p>
-            </div>
-            <div className="how-card">
-              <div className="step">2</div>
-              <h3>Searches by meaning</h3>
-              <p>
-                OpenAlex's semantic search finds papers across 300M+ works that describe your topic, even in different
-                words. The papers those matches cite most often are added too, so the classics aren't missed.
-              </p>
-            </div>
-            <div className="how-card">
-              <div className="step">3</div>
-              <h3>Ranks by meaning</h3>
-              <p>
-                A cross-encoder reads every title and abstract against your request. Relevance decides the order, with
-                a small boost for well-cited papers so the classics don't get lost.
-              </p>
-            </div>
-          </div>
-          <div className="how-agent">
-            <Icon name="fas fa-wand-magic-sparkles" />
-            <p>
-              <strong>Agent mode</strong> lets the LLM run the searches itself: it reads abstracts, follows up on
-              promising leads, looks up researchers, and explains why it picked each paper. It's slower but handles
-              multi-part questions and "who works on X?" well.
+      {/* The hero and the search box share a backdrop */}
+      <div className="home-top">
+        <section className="hero">
+          <div className="container narrow">
+            <p className="eyebrow">
+              <Icon name="fas fa-book-open" /> Literature search in plain language
             </p>
+            <h1>
+              Find the papers that <em>actually matter</em>
+            </h1>
+            <p className="lede">
+              Describe what you're researching in plain language. LitFinder turns it into focused searches over 300M+
+              scholarly works and ranks what it finds by how well each paper matches.
+            </p>
+          </div>
+        </section>
+
+        <section className="home-search">
+          <div className="container narrow">
+            <SearchForm
+              ref={box}
+              autoFocus
+              onModeChange={setMode}
+              notice={health && <HealthBanner problem={health} />}
+            />
+            <p className="mode-help" id="mode-help">
+              {MODE_HELP[mode]}
+            </p>
+
+            {/* Once it is known who is signed in: the account's history, else this browser's searches */}
+            {me && (me.user ? <AccountRecent key={me.user.id} /> : <BrowserRecent />)}
+
+            <div className="suggestions">
+              <h2>Try an example</h2>
+              <div className="example-list" id="examples">
+                {EXAMPLES.map((example) => (
+                  <button
+                    key={example.query}
+                    type="button"
+                    className={example.mode === 'agent' ? 'example agent' : 'example'}
+                    // The icon's meaning, for a pointer and as the button's description
+                    title={example.mode === 'agent' ? 'Switches the box to Agent mode' : undefined}
+                    onClick={() => box.current?.setQuery(example.query, example.mode)}
+                  >
+                    <Icon name={example.mode === 'agent' ? 'fas fa-wand-magic-sparkles' : 'fas fa-magnifying-glass'} />
+                    <span>{example.query}</span>
+                    <Icon name="fas fa-arrow-up go" />
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <section className="how" aria-labelledby="how-title">
+        <div className="container">
+          <div className="section-head">
+            <h2 id="how-title">How it works</h2>
+            <p>Two ways to search the same index. Switch between them under the search box.</p>
+          </div>
+
+          <div className="modes">
+            <article className="mode-card">
+              <div className="mode-head">
+                <span className="mode-icon">
+                  <Icon name="fas fa-bolt" />
+                </span>
+                <h3>Search</h3>
+                <span className="mode-tag">About 5 s</span>
+              </div>
+              <p className="mode-intro">A fixed pipeline of three steps: fast and predictable.</p>
+              <ol className="mode-steps">
+                <li>
+                  <h4>Understands your request</h4>
+                  <p>An LLM reads your description and picks up any constraints you mention, such as a date range.</p>
+                </li>
+                <li>
+                  <h4>Searches by meaning</h4>
+                  <p>
+                    OpenAlex's semantic search finds papers across 300M+ works that describe your topic, even in
+                    different words. The papers those matches cite most often are added too, so the classics aren't
+                    missed.
+                  </p>
+                </li>
+                <li>
+                  <h4>Ranks by meaning</h4>
+                  <p>
+                    A cross-encoder reads every title and abstract against your request. Relevance decides the order,
+                    with a small boost for well-cited papers so the classics don't get lost.
+                  </p>
+                </li>
+              </ol>
+              <p className="mode-best">
+                <strong>Best for</strong> a topic you can describe in a sentence or two.
+              </p>
+            </article>
+
+            <article className="mode-card agent">
+              <div className="mode-head">
+                <span className="mode-icon">
+                  <Icon name="fas fa-wand-magic-sparkles" />
+                </span>
+                <h3>Agent</h3>
+                <span className="mode-tag">20–60 s</span>
+              </div>
+              <p className="mode-intro">The LLM decides what to look up next, and you watch each step as it happens.</p>
+              <ol className="mode-steps">
+                <li>
+                  <h4>Runs the searches itself</h4>
+                  <p>It writes its own queries and chooses which tool to call: papers, a single paper, or authors.</p>
+                </li>
+                <li>
+                  <h4>Reads and follows leads</h4>
+                  <p>It reads abstracts and follows up on the promising ones instead of stopping at the first list.</p>
+                </li>
+                <li>
+                  <h4>Looks up researchers</h4>
+                  <p>For "who works on X?" it finds the people behind the papers, and what else they have written.</p>
+                </li>
+                <li>
+                  <h4>Explains each pick</h4>
+                  <p>The answer opens with a short summary, and every paper says why it was chosen.</p>
+                </li>
+              </ol>
+              <p className="mode-best">
+                <strong>Best for</strong> multi-part questions and "who works on X?".
+              </p>
+            </article>
+          </div>
+
+          <div className="facts">
+            <div className="fact">
+              <h3>300M+ scholarly works</h3>
+              <p>
+                Paper data comes from{' '}
+                <a href="https://openalex.org" target="_blank" rel="noopener">
+                  OpenAlex
+                </a>
+                , an open index of research from every field.
+              </p>
+            </div>
+            <div className="fact">
+              {me?.user ? (
+                <>
+                  <h3>Kept in your account</h3>
+                  <p>Papers you save, your collections and your search history are there wherever you sign in.</p>
+                </>
+              ) : (
+                <>
+                  <h3>No account needed</h3>
+                  <p>
+                    Search freely; papers you save stay in this browser.
+                    {me?.accounts_enabled && ' Sign in to keep them in collections, along with your search history.'}
+                  </p>
+                </>
+              )}
+            </div>
+            <div className="fact">
+              <h3>Open source</h3>
+              <p>
+                Flask, React and PostgreSQL, with the agent's steps streamed live. The code is{' '}
+                <a href="https://github.com/LynnUoE/LitFinder" target="_blank" rel="noopener">
+                  on GitHub
+                </a>
+                .
+              </p>
+            </div>
           </div>
         </div>
       </section>

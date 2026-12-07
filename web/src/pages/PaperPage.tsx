@@ -335,7 +335,7 @@ export function PaperPage() {
             </section>
             <section className="panel" id="analysis-panel">
               <h2>
-                <Icon name="fas fa-wand-magic-sparkles" style={{ color: '#8a5cf6' }} /> Reading notes
+                <Icon name="fas fa-wand-magic-sparkles" /> Reading notes
               </h2>
               <p className="note" style={{ marginTop: 0 }}>
                 An LLM summarizes the key findings, methods and limitations from the abstract. It takes a few seconds and
