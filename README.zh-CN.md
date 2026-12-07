@@ -17,6 +17,7 @@ LitFinder 是一个基于大语言模型的学术文献检索系统。用自然�
 - **评测**：一个包含 32 个查询、带分级相关度标签的评测集，用来衡量每一种检索方案。和原始设计相比，现在的方案把 nDCG@10 从 0.55 提高到 0.95，每次检索的 OpenAlex 请求也从 10 次降到 2 次（[结果](#检索与评测)，[技术报告](docs/report.zh-CN.md)）。
 - **Agent 检索**：LLM 通过 **function calling** 自己规划检索过程。它从 4 个工具中选择调用，并行执行多个聚焦的检索，阅读摘要，最后返回排好序、经过 grounding 校验的答案，每篇论文都附有推荐理由。
 - **MCP server**：同一套工具通过 **Model Context Protocol** 对外提供，Claude Code、Claude Desktop 或任何 MCP 宿主程序都可以直接用来检索文献。它还把宿主程序的 Agent 连接到 **GitHub**，提供读取仓库 issue 和 pull request 的只读工具。
+- **Go 召回服务**（可选）：召回阶段另有一个用 Go 写的小服务，它同时发出一次检索的所有 OpenAlex 请求，融合结果，并记住最近的回答。它的输出与 Python 代码相同，Python 代码保留为后备（[详情](#召回服务go)）。
 - **不绑定服务商**：通过 `LLM_BASE_URL` / `LLM_MODEL` 可以使用 OpenAI，或任何兼容 OpenAI 接口的服务（例如火山方舟）。
 - **Web 应用**：用 Vite 构建的 React + TypeScript 单页应用，由 Flask 托管。Agent 模式下，每次工具调用都会实时推送到页面上（Server-Sent Events），同时显示它找到的内容和累计的 token 用量。界面有亮色和暗色两套主题，并适配手机宽度。
 - **账号**：可选用 GitHub 或 Google 登录，把收藏的论文、收藏夹、检索历史和以往的 Agent 结果保存在 PostgreSQL 中；检索从不需要账号。
@@ -96,6 +97,8 @@ python backend/api_server.py
 | `RETRIEVAL_STRATEGY` | `semantic` | `semantic`（语义搜索 + 引文扩展）、`multi_query`（聚焦的关键词检索）或 `single_query`（原始流水线，保留作为基线） |
 | `RERANKER` | `cross-encoder` | `none`、`embedding[:模型]` 或 `cross-encoder[:Hugging Face 模型]`；默认模型是 `cross-encoder/ms-marco-MiniLM-L-6-v2` |
 | `RERANK_CITATION_WEIGHT` | 按策略 | 最终得分中引用数先验的权重（`semantic` 为 0.2，`multi_query` 为 0.1） |
+| `RECALL_SERVICE_URL` | 未设置 | [召回服务](#召回服务go)的地址，例如 `http://recall:8090`；未设置时由后端自己发出召回检索 |
+| `RANKER` | `blend` | 最终排序的方式：`blend`（reranker 得分与引用数先验加权）或 `learned`（用评测集标签训练的线性模型，需要 reranker） |
 | `CITATION_EXPANSION` | 按策略 | 把排名靠前的结果共同引用的论文也加入重排（`semantic` 默认开启） |
 | `SEMANTIC_RECALL` | `false` | 仅用于 `multi_query`：额外对完整需求做一次语义检索 |
 | `AGENT_RERANK` | `false` | 用 `RERANKER` 重排 Agent 的 `search_papers` 结果 |
@@ -188,6 +191,22 @@ LLM（默认是 `gpt-4o-mini`）仍然会先阅读需求，识别"since 2023"之
 
 之前的关键词方案仍然可以用 `RETRIEVAL_STRATEGY=multi_query` 启用：LLM 写出 3-5 个聚焦检索式，每个检索式分别做一次按相关度排序的全文检索和一次按引用数排序的标题/摘要检索，合并得到约 180 篇候选论文后用同样的方式重排。每次检索需要 10 次请求。
 
+### 召回服务（Go）
+
+`recall/` 把流水线检索的第一阶段做成了一个独立的服务，用 Go 编写。它接收一次召回的参数（关键词检索式、语义检索的文本、年份和引用数过滤条件），同时发出所有 OpenAlex 检索，用倒数排名融合（RRF）合并结果，再按融合后的顺序返回去重后的论文。之后仍由后端重排。
+
+- **输出与 Python 代码一致。** `retrieval.recall` 留在后端作为后备，所以两者必须一致。一份由 Python 计算的夹具（339 个标题和一个融合排序）由两边的测试共同检查。对着同一个模拟的 OpenAlex，两者在六种不同形状的请求上返回了完全相同的论文和得分。论文数据按 OpenAlex 返回的字节原样透传。
+- **它带来了什么。** 它会把 OpenAlex 的回答记住 15 分钟，重复的检索不会再消耗每日额度。调用方断开连接或超过 60 秒时，还在进行的检索会被取消。镜像是一个 10 MB 的静态二进制文件。
+- **可选，而且挂了也不影响检索。** 设置 `RECALL_SERVICE_URL` 即可启用。没有设置或服务连不上时，后端自己发出这些检索，并记录一条警告。
+- **没有对真实的 OpenAlex 做过测量。** 它的测试和检查用的都是模拟服务，所以没有延迟对比；Python 代码本来也是用多个线程并行检索的。
+
+```bash
+docker compose --profile recall up -d --build   # 并在 backend/.env 中设置 RECALL_SERVICE_URL=http://recall:8090
+cd recall && go test -race ./...                # 它的测试（Go 1.26）
+```
+
+这个服务没有认证，也不在主机上开放端口：只有 web 容器能访问它。它记住的回答只存在于单个进程的内存里。
+
 ### 评测
 
 `eval/` 目录是评测集，详细说明见 [eval/README.md](eval/README.md)：
@@ -218,6 +237,7 @@ LLM（默认是 `gpt-4o-mini`）仍然会先阅读需求，识别"since 2023"之
 - **默认方案是最好的平衡。** 和加了语义检索的关键词流水线相比，它的 nDCG@10 更高（0.947 对 0.898，p = 0.02），Recall@20 也更高（p < 0.001），代表作召回率相近（0.34 对 0.40，p = 0.36），快 1.5 秒，OpenAlex 费用只有十分之一。
 - **小模型就够用。** MiniLM（2200 万参数）和 bge-reranker-v2-m3（5.68 亿参数）的得分没有显著差异（p = 0.27），延迟却只有后者的三分之一。OpenAI embedding 的得分也差不多，但每次检索要多调用一次 API。
 - **不是每个想法都有效。** 引文扩展对关键词流水线没有作用，因为它的候选论文里本来就有经典论文。对 Agent 的工具结果做重排能提高它的 nDCG（0.63 → 0.71，p = 0.03），但它的代表作召回率会从 0.25 降到 0.15，所以默认关闭。
+- **手调的加权可以换成学习出来的排序模型。** 设置 `RANKER=learned` 后，重排后的候选论文由一个线性模型排序，模型用评测集的标签训练，共 11 个特征，包括 reranker 得分、引用数、发表年限，以及有多少篇其他候选论文引用了它。在关键词加语义的融合候选池上做留一查询评测，它的 nDCG@10 为 0.930，经典论文召回率为 0.442。手调加权在默认权重下是 0.898 和 0.397（p = 0.06 和 0.14），权重 0.2 时是 0.880 和 0.417（nDCG@10 的 p = 0.008）。在语义候选池上两者没有差别（0.953 对 0.963，p = 0.34），而且模型还没有在引文扩展下测过，所以默认仍然是手调加权（[eval/ranker.md](eval/ranker.md)）。
 - **Agent 在这些指标上得分较低，这是由它的设计决定的。** 它大约调用 2 次工具，推荐 5-6 篇论文，而这些指标奖励的是完整的前 10 / 前 20 篇结果。Agent 的优势在于推荐理由、推荐研究者、处理多部分问题，这些指标衡量不到。
 
 **更便宜的 LLM。** 在默认流程里，LLM 只负责识别日期范围等限制条件，所以小模型就够用。下面三个模型都正确识别出了"since 2023"，检索结果相同，微小差异属于随机误差：
@@ -253,7 +273,7 @@ Agent 的情况则不同：每一步检索都由它规划，模型能力的影�
 
 两项改动之后，gpt-4o-mini 版 Agent 两类错误都没有再出现，94% 的理由完全有据，nDCG@10 为 0.601，token 用量多约 20%。详见[技术报告](docs/report.zh-CN.md#37-agent-的推荐理由是否忠于论文)。
 
-运行 `python eval/run_eval.py` 可以重跑评测。
+运行 `python eval/run_eval.py` 可以重跑评测；`python eval/train_ranker.py` 可以离线重新训练排序模型。
 
 ## Agent 检索（Function Calling）
 
@@ -450,11 +470,12 @@ claude mcp add litfinder -s user -- /absolute/path/to/.venv/bin/python /absolute
 pip install -r requirements-dev.txt
 pytest                      # 后端
 npm --prefix web test       # 前端（先运行 npm --prefix web ci）
+cd recall && go test ./...   # 召回服务（需要 Go 1.26）
 ```
 
-648 个后端测试离线运行，大约 4 秒完成（其中 13 个检查 PostgreSQL 的行锁，在默认的 SQLite 上跳过），用假的 LLM、OpenAlex、reranker、流水线检索器和 OAuth 客户端替代真实服务。测试不使用 `backend/.env` 里的 LLM 和 OpenAlex key，并把 LLM 指向本机一个没有服务监听的端口，因此不会花费 API 额度。401 个前端测试（Vitest 和 React Testing Library）在 jsdom 中运行，`fetch` 被替换成测试桩，大约 7 秒完成。覆盖范围：
+678 个后端测试离线运行，大约 4 秒完成（其中 13 个检查 PostgreSQL 的行锁，在默认的 SQLite 上跳过），用假的 LLM、OpenAlex、reranker、流水线检索器和 OAuth 客户端替代真实服务。测试不使用 `backend/.env` 里的 LLM 和 OpenAlex key，并把 LLM 指向本机一个没有服务监听的端口，因此不会花费 API 额度。401 个前端测试（Vitest 和 React Testing Library）在 jsdom 中运行，`fetch` 被替换成测试桩，大约 7 秒完成。覆盖范围：
 
-- 检索：语义搜索、关键词检索式融合、重复论文合并、过滤条件、重排、引用先验、引文扩展、各策略的默认配置、OpenAlex 额度用尽和请求超时、不暴露 API key 的 OpenAlex 请求错误
+- 检索：语义搜索、关键词检索式融合、重复论文合并、过滤条件、重排、引用先验、学习排序模型（特征、模型文件、在构造的候选池上训练）、召回服务的客户端以及服务不可用时的后备、与 Go 测试共用的夹具、引文扩展、各策略的默认配置、OpenAlex 额度用尽和请求超时、不暴露 API key 的 OpenAlex 请求错误
 - 评测指标
 - 健康检查中的 API key 检查：缓存、key 被拒绝、无法判断的情况
 - 数据库：连接地址的处理（从不暴露密码）、每张表、级联删除、复合外键以及唯一约束和 CHECK 约束、迁移的升级和回退（以及迁移与模型一致）、启动时迁移、健康检查中的数据库检查
@@ -491,6 +512,7 @@ backend/
 ├── query_processor.py     # 流水线检索的查询分析
 ├── literature_searcher.py # 流水线检索、论文详情
 ├── retrieval.py           # 检索：语义召回和关键词召回、reranker、引文扩展
+├── ranker.py              # 学习排序模型：特征和线性模型（ranker_model.json）
 ├── research_analyzer.py   # 用 LLM 分析论文
 ├── openalex_client.py     # OpenAlex API 客户端
 ├── usage_limits.py        # 公开部署时的访客级和每日用量限制
@@ -503,6 +525,7 @@ backend/
 ├── migrations/            # 数据库迁移（Alembic）
 └── .env.example           # 配置模板
 web/                       # React + TypeScript 前端（Vite）
+recall/                    # Go 召回服务：并发的 OpenAlex 检索、排名融合、回答缓存
 eval/                      # 检索评测集：查询、标签、运行结果、评测结果
 docs/                      # 技术报告和 EC2 部署指南（中英文）
 tests/                     # 离线单元测试

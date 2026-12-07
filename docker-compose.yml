@@ -57,6 +57,18 @@ services:
     stop_grace_period: 35s
     restart: unless-stopped
 
+  # Optional recall service (recall/, in Go): `docker compose --profile recall up -d`, and
+  # RECALL_SERVICE_URL=http://recall:8090 in backend/.env. It has no port on the host: only the
+  # web container talks to it. Of backend/.env it reads RESEARCHER_EMAIL and OPENALEX_API_KEY.
+  recall:
+    build: ./recall
+    image: litfinder-recall
+    profiles: [recall]
+    env_file: backend/.env
+    read_only: true
+    cap_drop: [ALL]
+    restart: unless-stopped
+
   mcp:
     image: litfinder
     profiles: [mcp]

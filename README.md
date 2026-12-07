@@ -17,6 +17,7 @@ It started as my undergraduate dissertation at the University of Edinburgh (Scho
 - **Evaluation**: a 32-query benchmark with graded relevance labels measures every retrieval variant. The current design raises nDCG@10 from 0.55 to 0.95 over the original and needs 2 OpenAlex requests per search instead of 10 ([results](#retrieval-and-evaluation), [technical report](docs/report.md)).
 - **Agent search**: the LLM plans the search itself through **function calling**. It picks from four tools, runs several focused searches in parallel, reads abstracts, and returns a ranked, grounded answer with a reason for each paper.
 - **MCP server**: the same tools are published over the **Model Context Protocol**, so Claude Code, Claude Desktop or any MCP host can search the literature directly. It also connects the host's agent to **GitHub**, with read-only tools for a repository's issues and pull requests.
+- **Recall service in Go** (optional): the recall stage also exists as a small Go service that runs a search's OpenAlex requests at once, fuses them, and remembers recent answers. It returns what the Python code returns, which stays as the fallback ([details](#recall-service-go)).
 - **Provider-agnostic**: works with OpenAI or any OpenAI-compatible API (e.g. Volcano Engine Ark) through `LLM_BASE_URL` / `LLM_MODEL`.
 - **Web app**: a React + TypeScript single-page app built with Vite and served by Flask. In agent mode each tool call streams into the page as it runs (Server-Sent Events), with what it found and the running token count. The interface has a light and a dark theme and works down to phone widths.
 - **Accounts**: optional sign-in with GitHub or Google keeps saved papers, collections, search history and past agent answers in PostgreSQL; searching never needs an account.
@@ -96,6 +97,8 @@ Set these in `backend/.env`:
 | `RETRIEVAL_STRATEGY` | `semantic` | `semantic` (semantic search + citation expansion), `multi_query` (focused keyword searches) or `single_query` (the original pipeline, kept as a baseline) |
 | `RERANKER` | `cross-encoder` | `none`, `embedding[:model]` or `cross-encoder[:Hugging Face model]`; the default model is `cross-encoder/ms-marco-MiniLM-L-6-v2` |
 | `RERANK_CITATION_WEIGHT` | per strategy | Weight of a citation-count prior in the final score (`semantic` 0.2, `multi_query` 0.1) |
+| `RECALL_SERVICE_URL` | unset | Address of the [recall service](#recall-service-go), e.g. `http://recall:8090`; unset, the backend runs the recall searches itself |
+| `RANKER` | `blend` | How the final order is set: `blend` (the reranker's score with the citation prior) or `learned` (a linear model trained on the benchmark's labels; needs a reranker) |
 | `CITATION_EXPANSION` | per strategy | Also rerank papers co-cited by the top results (on for `semantic`) |
 | `SEMANTIC_RECALL` | `false` | `multi_query` only: also run a semantic search on the whole request |
 | `AGENT_RERANK` | `false` | Rerank the agent's `search_papers` results with `RERANKER` |
@@ -188,6 +191,22 @@ The LLM (`gpt-4o-mini` by default) still reads the request first, to pick up con
 
 The earlier keyword design is still available as `RETRIEVAL_STRATEGY=multi_query`: the LLM writes 3-5 focused queries, each runs as a full-text search by relevance and a title/abstract search by citations, and the ~180 merged candidates are reranked the same way. It costs 10 requests per search.
 
+### Recall service (Go)
+
+`recall/` holds the first stage of pipeline search as a separate service, written in Go. It takes the arguments of one recall (the keyword queries, the semantic query, the year and citation filters), runs every OpenAlex search at once, merges the results with reciprocal rank fusion, and returns the unique works in fused order. The backend then reranks them as before.
+
+- **Same output as the Python code.** `retrieval.recall` stays in the backend as the fallback, so the two must agree. A fixture of 339 titles and a fused ranking, computed by Python, is checked by both test suites. Against a stand-in OpenAlex, the two returned identical works, scores included, for six requests of different shapes. Works pass through as the bytes OpenAlex sent.
+- **What it adds.** It remembers OpenAlex answers for 15 minutes, so a repeated search doesn't spend the daily budget again. When the caller disconnects, or after 60 seconds, the searches still running are cancelled. The image is a 10 MB static binary.
+- **Optional, and safe to lose.** Set `RECALL_SERVICE_URL` to use it. Without it, or when the service can't be reached, the backend runs the searches itself and logs a warning.
+- **Not measured against the real OpenAlex.** Its tests and checks use stand-in servers, so there is no latency comparison, and the Python code already runs its searches on parallel threads.
+
+```bash
+docker compose --profile recall up -d --build   # and RECALL_SERVICE_URL=http://recall:8090 in backend/.env
+cd recall && go test -race ./...                # its tests (Go 1.26)
+```
+
+The service has no authentication and no port on the host: only the web container reaches it. Its memory of answers belongs to one process.
+
 ### Evaluation
 
 `eval/` contains the benchmark, described in [eval/README.md](eval/README.md):
@@ -218,6 +237,7 @@ What the numbers show:
 - **The default is the best balance.** Against the keyword pipeline (with a semantic channel added), it has higher nDCG@10 (0.947 vs 0.898, p = 0.02) and Recall@20 (p < 0.001), similar canonical recall (0.34 vs 0.40, p = 0.36), is 1.5 s faster, and costs a tenth of the OpenAlex budget.
 - **A small cross-encoder is enough.** MiniLM (22M) scores the same as bge-reranker-v2-m3 (568M, p = 0.27) at a third of the latency. OpenAI embeddings score about the same but cost an API call per search.
 - **Not every idea helped.** Citation expansion does nothing for the keyword pipeline, whose candidates already include the classics. Reranking the agent's tool results raised its nDCG (0.63 → 0.71, p = 0.03) but cut its canonical recall from 0.25 to 0.15, so it's off by default.
+- **A learned ranker can replace the hand-set blend.** `RANKER=learned` orders the reranked candidates with a linear model trained on the benchmark's labels. Its 11 features include the reranker's score, citations, age and how many other candidates cite the paper. Evaluated leave-one-query-out on the fused keyword + semantic pool, it reaches nDCG@10 0.930 with canonical recall 0.442. The blend reaches 0.898 and 0.397 at its default weight (p = 0.06 and 0.14) and 0.880 and 0.417 at weight 0.2 (p = 0.008 for nDCG@10). On the semantic pool there is no difference (0.953 vs 0.963, p = 0.34), and the model has not been measured with citation expansion, so the blend stays the default ([eval/ranker.md](eval/ranker.md)).
 - **The agent scores lower on these metrics by design.** It recommends about 5-6 papers after about 2 tool calls, while the metrics reward a full top 10/20. Its strengths are explanations, researchers and multi-part questions, which these metrics don't measure.
 
 **Cheaper LLMs.** In the default pipeline the LLM only extracts constraints such as a date range, so a small model is enough. All three models below read "since 2023" correctly and produce the same retrieval, so the small differences are noise:
@@ -253,7 +273,7 @@ The most serious error, which all three models made on the same paper, was repea
 
 With both, the gpt-4o-mini agent made neither error, 94% of its reasons were fully supported, and nDCG@10 was 0.601, at about 20% more tokens. See the [report](docs/report.md#37-are-the-agents-reasons-faithful) for details.
 
-Run it with `python eval/run_eval.py`.
+Run it with `python eval/run_eval.py`; `python eval/train_ranker.py` retrains the learned ranker offline.
 
 ## Agent Search (Function Calling)
 
@@ -450,11 +470,12 @@ Errors return a JSON body with `status: "error"` and a `message`. LLM or OpenAle
 pip install -r requirements-dev.txt
 pytest                      # backend
 npm --prefix web test       # frontend (after npm --prefix web ci)
+cd recall && go test ./...   # recall service (needs Go 1.26)
 ```
 
-The 648 backend tests run offline in about 4 seconds; 13 of them check PostgreSQL's row locks and are skipped on SQLite, the default. Fake LLM, OpenAlex, reranker, pipeline searcher and OAuth clients stand in for the real services. The tests don't use the LLM or OpenAlex keys in `backend/.env`, and they point the LLM at a closed local port, so they never spend API credit. The 401 frontend tests (Vitest and React Testing Library) run in jsdom against a stubbed `fetch`, in about 7 seconds. The tests cover:
+The 678 backend tests run offline in about 4 seconds; 13 of them check PostgreSQL's row locks and are skipped on SQLite, the default. Fake LLM, OpenAlex, reranker, pipeline searcher and OAuth clients stand in for the real services. The tests don't use the LLM or OpenAlex keys in `backend/.env`, and they point the LLM at a closed local port, so they never spend API credit. The 401 frontend tests (Vitest and React Testing Library) run in jsdom against a stubbed `fetch`, in about 7 seconds. The tests cover:
 
-- retrieval: semantic search, keyword query fusion, duplicate merging, filters, reranking, the citation prior, citation expansion, strategy defaults, OpenAlex budget errors and timeouts, OpenAlex request errors that never show the API key
+- retrieval: semantic search, keyword query fusion, duplicate merging, filters, reranking, the citation prior, the learned ranker (its features, the model file, training on made-up pools), the recall service's client and the fallback when the service is down, the fixture shared with the Go tests, citation expansion, strategy defaults, OpenAlex budget errors and timeouts, OpenAlex request errors that never show the API key
 - the evaluation metrics
 - the health check's API key check: caching, rejected keys, inconclusive failures
 - the database: URL handling (never quoting the password), every table, cascading deletes, the composite foreign keys and the unique and CHECK constraints, migrating up and down (and that the migrations match the models), migrating at startup, and the health check's database check
@@ -491,6 +512,7 @@ backend/
 ├── query_processor.py     # Query analysis for pipeline search
 ├── literature_searcher.py # Pipeline search and publication details
 ├── retrieval.py           # Retrieval: semantic and keyword recall, rerankers, citation expansion
+├── ranker.py              # Learned ranker: features and the linear model (ranker_model.json)
 ├── research_analyzer.py   # LLM analysis of publications
 ├── openalex_client.py     # OpenAlex API client
 ├── usage_limits.py        # Per-client and daily limits for public deployments
@@ -503,6 +525,7 @@ backend/
 ├── migrations/            # Database migrations (Alembic)
 └── .env.example           # Configuration template
 web/                       # React + TypeScript frontend (Vite)
+recall/                    # Recall service in Go: concurrent OpenAlex searches, rank fusion, answer memory
 eval/                      # Retrieval benchmark: queries, labels, runs, results
 docs/                      # Technical report and EC2 deployment guide (EN/ZH)
 deploy/                    # Production setup: Caddy, compose overrides, server scripts, image smoke test

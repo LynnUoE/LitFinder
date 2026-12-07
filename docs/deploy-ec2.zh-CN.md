@@ -243,8 +243,9 @@ claude mcp add --transport http litfinder-cloud https://你的地址/mcp --heade
 |---|---|
 | `test` | 检查数据库迁移与模型是否一致，然后在 PostgreSQL 上运行离线的后端测试 |
 | `frontend` | 对 `web/` 中的 React 应用做类型检查、lint、测试和构建 |
+| `recall` | 检查 `recall/` 中 Go 召回服务的代码格式，运行 vet 和带竞态检测的测试，并构建它的镜像 |
 | `docker` | 构建生产镜像并对它运行 `deploy/smoke-test.sh`，其中的 LLM 是一个桩服务，不会访问付费 API：检查应用能提供前端页面和 API；Agent 事件流经过 `deploy/Caddyfile` 时不被压缩、逐个事件到达，而前端脚本会被压缩；客户端断开后 Agent 不再开始新的 LLM 调用；应用启动时会迁移 PostgreSQL 数据库；使用占位的 GitHub 应用时能带着 `state` 和 PKCE 发起登录，且不会连接 GitHub |
-| `deploy` | 只在 `main` 上、前三个 job 通过后运行：通过 SSH 连接服务器，服务器快进到这个提交并执行 `deploy/deploy.sh`；然后检查线上站点的 `/api/health_check` |
+| `deploy` | 只在 `main` 上、前四个 job 通过后运行：通过 SSH 连接服务器，服务器快进到这个提交并执行 `deploy/deploy.sh`；然后检查线上站点的 `/api/health_check` |
 
 也就是说，合并一个 pull request 就会更新线上站点，而测试不通过或镜像构建失败的提交不会被部署。`deploy` 默认跳过，按下面的步骤开启：
 

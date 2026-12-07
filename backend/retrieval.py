@@ -19,7 +19,8 @@ search strategies (see LiteratureSearcher) combine these steps instead:
      often missing from the matches but cited by many of them. Papers cited by
      several of the top-ranked candidates are fetched in one request.
   3. Rerank: score each candidate's title + abstract against the request with a
-     cross-encoder or an embedding model, blended with a citation prior.
+     cross-encoder or an embedding model. The final order comes from that score
+     blended with a citation prior, or from the learned ranker in ranker.py.
 
 Rerankers are selected with a spec string (see create_reranker):
   "none"                   keep the RRF order
@@ -34,6 +35,8 @@ import unicodedata
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, List, Optional, Sequence, Tuple
+
+import requests
 
 from openalex_client import OpenAlexClient, reconstruct_abstract
 
@@ -129,6 +132,50 @@ def recall(
             works = [w for w in works if (w.get("cited_by_count") or 0) >= min_citations]
         lists.append(works)
     return fuse(lists)
+
+
+class RecallServiceError(Exception):
+    """The recall service couldn't be reached or gave an answer that makes no sense."""
+
+
+def recall_remote(
+    url: str,
+    queries: Sequence[str],
+    from_year: Optional[int] = None,
+    to_year: Optional[int] = None,
+    min_citations: Optional[int] = None,
+    per_query: int = 25,
+    searches: Sequence[Tuple[str, str]] = RECALL_SEARCHES,
+    semantic_query: Optional[str] = None,
+    timeout: Tuple[float, float] = (3, 75),
+) -> List[Dict]:
+    """
+    recall(), done by the recall service at `url` (recall/, written in Go): it runs the same
+    searches at once, fuses them the same way, and remembers recent OpenAlex answers.
+
+    Returns what recall() returns. Raises RuntimeError if every OpenAlex search failed, as
+    recall() does, and RecallServiceError if the service itself is the problem, so the caller
+    can search OpenAlex directly instead. `timeout` is (connect, read) seconds; the service
+    gives up on a request after 60 s.
+    """
+    payload = {"queries": list(queries), "semantic_query": semantic_query or "", "from_year": from_year,
+               "to_year": to_year, "min_citations": min_citations, "per_query": per_query,
+               "searches": [list(pair) for pair in searches]}
+    try:
+        response = requests.post(url.rstrip("/") + "/recall", json=payload, timeout=timeout)
+        data = response.json()
+    except (requests.exceptions.RequestException, ValueError) as e:
+        raise RecallServiceError(type(e).__name__) from e
+    if not isinstance(data, dict):
+        raise RecallServiceError(f"HTTP {response.status_code} with an unexpected body")
+    if response.status_code == 502 and data.get("error"):  # The service works; OpenAlex doesn't
+        raise RuntimeError(data["error"])
+    if response.status_code != 200 or not isinstance(data.get("works"), list):
+        raise RecallServiceError(f"HTTP {response.status_code}: {str(data.get('error') or '')[:200]}")
+    for failed in data.get("failed") or []:
+        logger.warning(f"Search '{failed.get('query')}' ({failed.get('sort')}, {failed.get('field')}) failed: "
+                       f"{failed.get('error')}")
+    return data["works"]
 
 
 def fuse(result_lists: Sequence[List[Dict]], base: Optional[List[Dict]] = None) -> List[Dict]:
@@ -318,6 +365,7 @@ def rerank(
     reranker: Optional[Reranker],
     top_k: Optional[int] = None,
     citation_weight: float = 0.0,
+    ranker=None,
 ) -> List[Tuple[Dict, float]]:
     """
     Order works by relevance to `query`. Returns (work, score) pairs, best first,
@@ -326,6 +374,10 @@ def rerank(
     Without a reranker, works keep their recall (RRF) order and the score is
     the RRF score relative to the best candidate. citation_weight blends in a
     log-scaled citation prior: score = (1 - w) * relevance + w * prior.
+
+    `ranker` (a ranker.LinearRanker) replaces that blend: it turns the reranker's
+    scores and each work's citations, age and place in the pool into the final
+    score. It needs the reranker's scores, so it has no effect without a reranker.
     """
     if not works:
         return []
@@ -334,8 +386,10 @@ def rerank(
         relevance = [w.get("_rrf", 0.0) / best for w in works]
     else:
         relevance = reranker.score(query, [paper_text(w) for w in works])
+        if ranker is not None:
+            relevance = ranker.score(query, works, relevance)
 
-    if citation_weight:
+    if citation_weight and (ranker is None or reranker is None):
         max_log = max(math.log1p(w.get("cited_by_count") or 0) for w in works) or 1.0
         prior = [math.log1p(w.get("cited_by_count") or 0) / max_log for w in works]
         relevance = [(1 - citation_weight) * r + citation_weight * p for r, p in zip(relevance, prior)]

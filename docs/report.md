@@ -266,6 +266,26 @@ What this shows:
 - **No loss in retrieval**, at about 20% more tokens from the longer abstracts. The nDCG@10 gain over v2 is within run-to-run noise (p = 0.26 against v2's second run; v4 was run once).
 - **What remains.** v4's 4 unsupported reasons are 2 stretched links (e.g. MobileNets described as related to knowledge distillation) and 2 details the abstract doesn't state. The unsupported rate (3%) is the same as before; with about 140 reasons per run, changes of a few reasons are noise.
 
+### 3.9 A learned ranker
+
+Section 3.3 set the trade-off between topical relevance and foundational papers with one hand-picked number, the weight of the citation prior. `eval/train_ranker.py` trains a model for that step instead: a linear model over 11 features of each candidate (the cross-encoder's score, the recall score, citations, age, how many other candidates cite the paper, title overlap with the request), fitted by pairwise logistic regression on the benchmark's labels. It is evaluated leave-one-query-out on the cached candidate pools, so the comparison with the blend is offline and exact.
+
+| Fused keyword + semantic pool | nDCG@10 | Canonical R@20 |
+|---|---|---|
+| Cross-encoder alone | 0.955 | 0.088 |
+| Blend, citation weight 0.1 (this strategy's default) | 0.898 | 0.397 |
+| Blend, citation weight 0.2 | 0.880 | 0.417 |
+| Learned ranker, trained on labelled papers only | 0.583 | 0.031 |
+| Boosted trees | 0.943 | 0.303 |
+| **Learned ranker** | **0.930** | **0.442** |
+
+- **The first model failed, and the reason was the labels.** Only papers that some system ranked in its top 20 were judged, 42% of the candidates. Trained on those alone, the model never saw an ordinary candidate and ranked them first. Counting unlabelled candidates as not relevant in training, as the metrics do, fixed it.
+- **The model moves past the blend's trade-off.** Every blend weight gives up nDCG for canonical recall. The model has the highest canonical recall with nDCG@10 0.03 above the default blend (p = 0.06) and 0.05 above the 0.2 blend (p = 0.008).
+- **It doesn't help where there is nothing to reorder.** On the semantic pool of about 40 candidates, it scores 0.953 against the blend's 0.963 (p = 0.34).
+- **A linear model was the right size.** Boosted trees score higher on the pool they were trained on but lose canonical recall, and drop to 0.916 on the semantic pool.
+
+The blend remains the default, because the default strategy is semantic search with citation expansion, and expansion can't be evaluated offline. `RANKER=learned` turns the model on. Full tables and the weights are in [eval/ranker.md](../eval/ranker.md).
+
 ## 4. Cost per search
 
 Prices are OpenAI and OpenAlex list prices in September 2026: gpt-4o US$2.50/US$10, gpt-4o-mini US$0.15/US$0.60 per million input/output tokens; an OpenAlex search costs US$0.001, a list/filter request US$0.0001, and a single-work lookup is free.

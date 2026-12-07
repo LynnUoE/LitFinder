@@ -60,6 +60,35 @@ Papers without an abstract, or with only a teaser under 100 characters, can't be
 python eval/faithfulness.py --systems agent-v2.run2 agent-v2@gpt-4o-mini.run2 agent-v2@gpt-4.1-mini.run2
 ```
 
+## Learned ranker
+
+The pipeline's last step blends the reranker's score with a citation prior, using a weight set by hand. [train_ranker.py](train_ranker.py) trains a model to do that step, and [ranker.md](ranker.md) has its results. The model is served by `backend/ranker.py` when `RANKER=learned`.
+
+- **Model:** linear, 11 features per candidate: the cross-encoder's score (absolute and relative to the best candidate), the recall score, citations (absolute, relative, per year), age, how many other candidates cite the paper, whether it has an abstract, whether it is a review, and how many of the request's words are in its title.
+- **Training:** pairwise logistic regression. Every two candidates of a query with different grades make one example, and each query's pairs weigh the same in total. The weights are saved as JSON, so serving is a dot product and needs no ML library.
+- **Evaluation:** leave-one-query-out. Each query is ranked by a model trained on the other 31, on the same cached candidate pools and labels as the systems above, and compared with the hand-set blend through the same `rerank()` code.
+- **Unlabelled candidates count as not relevant in training.** Only 42% of the candidates have a label, because only papers that some system ranked in its top 20 were judged. A model trained on the labelled papers alone never sees an ordinary candidate, and ranks them first: nDCG@10 0.58, with unlabelled papers in 41% of its top-10 slots. The metrics already count an unlabelled paper as not relevant, and training now does the same.
+
+What it shows:
+
+- **On the fused keyword + semantic pool, the model gets both goals at once.** nDCG@10 0.930 with canonical recall 0.442. The blend reaches 0.898 and 0.397 at weight 0.1 (p = 0.06 and 0.14 against the model) and 0.880 and 0.417 at weight 0.2 (p = 0.008 for nDCG@10); the cross-encoder alone reaches 0.955 but only 0.088 canonical recall.
+- **Learning the blend's own two weights is not enough** (0.866 and 0.430). The gain comes from the other features.
+- **On the semantic pool, nothing differs** (0.953 against the blend's 0.963, p = 0.34). About 40 candidates leave little to reorder.
+- **Boosted trees fit this pool more closely but transfer worse**: nDCG@10 0.943 on the fused pool with canonical recall 0.303, and 0.916 on the semantic pool, which they were not trained on.
+
+So the blend stays the default, and the learned ranker is an option for `RETRIEVAL_STRATEGY=multi_query` with `SEMANTIC_RECALL=true`. Its limits:
+
+- **Not measured with citation expansion**, which the default strategy uses: expansion fetches papers from OpenAlex, and this evaluation runs offline on the cached pools.
+- **The labels come from the hand-set systems' top results.** Counting unlabelled papers as not relevant favours a ranker that agrees with those systems, in training and in scoring. Only 0.3% of the model's top-10 slots hold an unlabelled paper, so few of its choices went unjudged.
+- **32 queries.** The feature set was fixed before the first run; treating unlabelled candidates as not relevant was decided after seeing the first result.
+
+```bash
+python eval/train_ranker.py            # evaluate, write ranker.md and backend/ranker_model.json
+python eval/train_ranker.py --no-save  # evaluate only
+```
+
+It needs the cached pools in `.cache/` (from `run_eval.py`), scikit-learn and the cross-encoder, and makes no LLM or OpenAlex request.
+
 ## Fair comparisons
 
 - All pipeline systems share one cached LLM query analysis per query, so they differ only in retrieval.

@@ -264,7 +264,7 @@ def test_migrations_upgrade_and_downgrade(tmp_path):
 def test_the_app_migrates_its_database_at_startup(monkeypatch, tmp_path):
     db = Database(f"sqlite+pysqlite:///{tmp_path / 'startup_test.db'}")
     monkeypatch.setattr(api_server, "db", db)
-    monkeypatch.setattr(api_server, "literature_searcher", SimpleNamespace(reranker=None))
+    monkeypatch.setattr(api_server, "literature_searcher", SimpleNamespace(reranker=None, ranker=None))
     assert api_server.initialize_app() is True
     with db.engine.connect() as connection:
         assert TABLES <= set(inspect(connection).get_table_names())
@@ -274,7 +274,7 @@ def test_the_app_migrates_its_database_at_startup(monkeypatch, tmp_path):
 def test_the_app_does_not_start_without_its_database_or_log_the_password(monkeypatch, caplog):
     db = Database("postgresql://litfinder:hunter2-secret@127.0.0.1:9/litfinder")  # Nothing listens on port 9
     monkeypatch.setattr(api_server, "db", db)
-    monkeypatch.setattr(api_server, "literature_searcher", SimpleNamespace(reranker=None))
+    monkeypatch.setattr(api_server, "literature_searcher", SimpleNamespace(reranker=None, ranker=None))
     with caplog.at_level(logging.ERROR, logger="api_server"):
         assert api_server.initialize_app() is False
     assert "Error initializing application" in caplog.text and "hunter2-secret" not in caplog.text
