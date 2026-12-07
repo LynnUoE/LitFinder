@@ -6,6 +6,11 @@
 
 LitFinder is an LLM-powered academic literature search system. Describe what you are looking for in plain language, for example *"methods for detecting hallucinations in LLM outputs, especially retrieval-based ones"*, and it finds relevant papers and researchers in [OpenAlex](https://openalex.org), a catalog of 300M+ scholarly works.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/figures/home-dark.png">
+  <img alt="LitFinder's home page: the headline &quot;Find the papers that actually matter&quot; above a search box with a Search/Agent switch and a Filters button, followed by five example queries." src="docs/figures/home-light.png">
+</picture>
+
 It started as my undergraduate dissertation at the University of Edinburgh (School of Informatics) and has since been extended with LLM tool use:
 
 - **Pipeline search**: OpenAlex **semantic search** finds papers by meaning, **citation expansion** adds the foundational papers they cite, and a **cross-encoder reranker** orders everything by relevance to the request. An LLM reads the request first, with **Structured Outputs** (a Pydantic schema), to pick up constraints such as a date range.
@@ -14,7 +19,7 @@ It started as my undergraduate dissertation at the University of Edinburgh (Scho
 - **MCP server**: the same tools are published over the **Model Context Protocol**, so Claude Code, Claude Desktop or any MCP host can search the literature directly. It also connects the host's agent to **GitHub**, with read-only tools for a repository's issues and pull requests.
 - **Recall service in Go** (optional): the recall stage also exists as a small Go service that runs a search's OpenAlex requests at once, fuses them, and remembers recent answers. It returns what the Python code returns, which stays as the fallback ([details](#recall-service-go)).
 - **Provider-agnostic**: works with OpenAI or any OpenAI-compatible API (e.g. Volcano Engine Ark) through `LLM_BASE_URL` / `LLM_MODEL`.
-- **Web app**: a React + TypeScript single-page app built with Vite and served by Flask. In agent mode each tool call streams into the page as it runs (Server-Sent Events), with what it found and the running token count.
+- **Web app**: a React + TypeScript single-page app built with Vite and served by Flask. In agent mode each tool call streams into the page as it runs (Server-Sent Events), with what it found and the running token count. The interface has a light and a dark theme and works down to phone widths.
 - **Accounts**: optional sign-in with GitHub or Google keeps saved papers, collections, search history and past agent answers in PostgreSQL; searching never needs an account.
 
 ## Architecture
@@ -468,7 +473,7 @@ npm --prefix web test       # frontend (after npm --prefix web ci)
 cd recall && go test ./...   # recall service (needs Go 1.26)
 ```
 
-The 678 backend tests run offline in about 4 seconds; 13 of them check PostgreSQL's row locks and are skipped on SQLite, the default. Fake LLM, OpenAlex, reranker, pipeline searcher and OAuth clients stand in for the real services. The tests don't use the LLM or OpenAlex keys in `backend/.env`, and they point the LLM at a closed local port, so they never spend API credit. The 389 frontend tests (Vitest and React Testing Library) run in jsdom against a stubbed `fetch`, in about 7 seconds. The tests cover:
+The 678 backend tests run offline in about 4 seconds; 13 of them check PostgreSQL's row locks and are skipped on SQLite, the default. Fake LLM, OpenAlex, reranker, pipeline searcher and OAuth clients stand in for the real services. The tests don't use the LLM or OpenAlex keys in `backend/.env`, and they point the LLM at a closed local port, so they never spend API credit. The 401 frontend tests (Vitest and React Testing Library) run in jsdom against a stubbed `fetch`, in about 7 seconds. The tests cover:
 
 - retrieval: semantic search, keyword query fusion, duplicate merging, filters, reranking, the citation prior, the learned ranker (its features, the model file, training on made-up pools), the recall service's client and the fallback when the service is down, the fixture shared with the Go tests, citation expansion, strategy defaults, OpenAlex budget errors and timeouts, OpenAlex request errors that never show the API key
 - the evaluation metrics

@@ -183,6 +183,11 @@ status, headers, body = get(asset)
 check(status == 200 and "immutable" in headers.get("Cache-Control", ""),
       f"{asset} is 200 and immutable (got {status}, {headers.get('Cache-Control')!r})")
 
+status, headers, body = get("/theme.js")
+check(status == 200 and "javascript" in headers.get_content_type() and b"data-theme" in body,
+      f"/theme.js, which the shell loads to set the light or dark theme, is 200 JavaScript "
+      f"(got {status}, {headers.get_content_type()})")
+
 status, headers, body = get("/results?q=x")
 check(status == 200 and headers.get_content_type() == "text/html" and b'id="root"' in body,
       f"/results?q=x is the HTML shell (got {status}, {headers.get_content_type()})")
