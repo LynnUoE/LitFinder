@@ -174,6 +174,19 @@ GOOGLE_OAUTH_CLIENT_SECRET=...
 
 Leave `PUBLIC_URL` as it is: the production compose file overrides it with `https://SITE_ADDRESS`, so the callbacks above match, and the session cookie is `__Host-litfinder_session` (Secure, HttpOnly, SameSite=Lax). `deploy/deploy.sh` refuses to start anything if only one half of a provider's id and secret is set, or if `SECRET_KEY` is shorter than 32 characters while a provider is set. After filling them in, run `deploy/deploy.sh` again so the app picks them up.
 
+### Recall service and learned ranker (optional)
+
+Both are off by default, and search works without them. The README describes the [recall service](../README.md#recall-service-go), and [eval/ranker.md](../eval/ranker.md) has the learned ranker's results. To turn them on, add either or both lines to `backend/.env`, then run `deploy/deploy.sh`:
+
+```
+RECALL_SERVICE_URL=http://recall:8090
+RANKER=learned
+```
+
+- **Recall service.** With that address, `deploy/deploy.sh` also builds and starts the `recall` container, and rebuilds it on later updates. Only the web container can reach it. If it is down, the app runs the searches itself and logs `Recall service unavailable`. Remove the line and run the script again to stop and remove the container.
+- **Learned ranker.** It needs a reranker, so the script stops before changing anything if `RERANKER` is `none` or empty. On semantic recall alone it scored no higher than the default order, so read the results before turning it on.
+- **Checking.** `deploy/deploy.sh ps` shows `recall` as healthy. The app logs warnings and errors only, so no log line confirms the ranker: `deploy/deploy.sh exec -T web printenv RANKER` prints what the app was started with.
+
 ## 5. Check it
 
 The health check should report `"status": "healthy"`, `"llm": {"status": "ok"}` and `"db": {"status": "ok"}` under `checks`, and today's usage. If the LLM provider rejects the API key (wrong or expired) or the database doesn't answer, it answers 503 with `"status": "unhealthy"`, and `deploy/deploy.sh ps` shows the web container as unhealthy:
