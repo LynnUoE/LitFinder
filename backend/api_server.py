@@ -57,6 +57,9 @@ class Config:
     # Weight of a citation-count prior in the final score, which keeps foundational papers in
     # the results. Unset: the strategy's default (semantic 0.2, multi_query 0.1)
     RERANK_CITATION_WEIGHT = float(os.environ["RERANK_CITATION_WEIGHT"]) if os.getenv("RERANK_CITATION_WEIGHT") else None
+    # How the final order is set: blend (the reranker's score with the citation prior above) or
+    # learned (the model in ranker_model.json, trained on eval/'s labels; see eval/ranker.md)
+    RANKER = os.getenv("RANKER") or "blend"
     # Add papers co-cited by the top candidates (one cheap OpenAlex request per search).
     # Unset: the strategy's default (on for semantic, where it recovers foundational papers)
     CITATION_EXPANSION = (os.environ["CITATION_EXPANSION"].lower() == "true"
@@ -234,7 +237,8 @@ def get_literature_searcher() -> LiteratureSearcher:
             reranker=Config.RERANKER,
             citation_weight=Config.RERANK_CITATION_WEIGHT,
             citation_expansion=Config.CITATION_EXPANSION,
-            semantic_recall=Config.SEMANTIC_RECALL
+            semantic_recall=Config.SEMANTIC_RECALL,
+            ranker=Config.RANKER
         )
     return literature_searcher
 
@@ -1123,6 +1127,8 @@ def initialize_app():
         if searcher.reranker is not None and (not Config.DEBUG or os.environ.get("WERKZEUG_RUN_MAIN") == "true"):
             logger.info(f"Loading reranker {searcher.reranker.name}")
             searcher.reranker.score("warm up", ["warm up"])
+        if searcher.ranker is not None:
+            logger.info(f"Final order set by the learned ranker ({searcher.ranker.name})")
 
         logger.info("Application initialized successfully")
         return True

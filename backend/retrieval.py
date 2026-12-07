@@ -19,7 +19,8 @@ search strategies (see LiteratureSearcher) combine these steps instead:
      often missing from the matches but cited by many of them. Papers cited by
      several of the top-ranked candidates are fetched in one request.
   3. Rerank: score each candidate's title + abstract against the request with a
-     cross-encoder or an embedding model, blended with a citation prior.
+     cross-encoder or an embedding model. The final order comes from that score
+     blended with a citation prior, or from the learned ranker in ranker.py.
 
 Rerankers are selected with a spec string (see create_reranker):
   "none"                   keep the RRF order
@@ -318,6 +319,7 @@ def rerank(
     reranker: Optional[Reranker],
     top_k: Optional[int] = None,
     citation_weight: float = 0.0,
+    ranker=None,
 ) -> List[Tuple[Dict, float]]:
     """
     Order works by relevance to `query`. Returns (work, score) pairs, best first,
@@ -326,6 +328,10 @@ def rerank(
     Without a reranker, works keep their recall (RRF) order and the score is
     the RRF score relative to the best candidate. citation_weight blends in a
     log-scaled citation prior: score = (1 - w) * relevance + w * prior.
+
+    `ranker` (a ranker.LinearRanker) replaces that blend: it turns the reranker's
+    scores and each work's citations, age and place in the pool into the final
+    score. It needs the reranker's scores, so it has no effect without a reranker.
     """
     if not works:
         return []
@@ -334,8 +340,10 @@ def rerank(
         relevance = [w.get("_rrf", 0.0) / best for w in works]
     else:
         relevance = reranker.score(query, [paper_text(w) for w in works])
+        if ranker is not None:
+            relevance = ranker.score(query, works, relevance)
 
-    if citation_weight:
+    if citation_weight and (ranker is None or reranker is None):
         max_log = max(math.log1p(w.get("cited_by_count") or 0) for w in works) or 1.0
         prior = [math.log1p(w.get("cited_by_count") or 0) / max_log for w in works]
         relevance = [(1 - citation_weight) * r + citation_weight * p for r, p in zip(relevance, prior)]

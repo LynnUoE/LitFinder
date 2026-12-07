@@ -91,6 +91,7 @@ python backend/api_server.py
 | `RETRIEVAL_STRATEGY` | `semantic` | `semantic`（语义搜索 + 引文扩展）、`multi_query`（聚焦的关键词检索）或 `single_query`（原始流水线，保留作为基线） |
 | `RERANKER` | `cross-encoder` | `none`、`embedding[:模型]` 或 `cross-encoder[:Hugging Face 模型]`；默认模型是 `cross-encoder/ms-marco-MiniLM-L-6-v2` |
 | `RERANK_CITATION_WEIGHT` | 按策略 | 最终得分中引用数先验的权重（`semantic` 为 0.2，`multi_query` 为 0.1） |
+| `RANKER` | `blend` | 最终排序的方式：`blend`（reranker 得分与引用数先验加权）或 `learned`（用评测集标签训练的线性模型，需要 reranker） |
 | `CITATION_EXPANSION` | 按策略 | 把排名靠前的结果共同引用的论文也加入重排（`semantic` 默认开启） |
 | `SEMANTIC_RECALL` | `false` | 仅用于 `multi_query`：额外对完整需求做一次语义检索 |
 | `AGENT_RERANK` | `false` | 用 `RERANKER` 重排 Agent 的 `search_papers` 结果 |
@@ -213,6 +214,7 @@ LLM（默认是 `gpt-4o-mini`）仍然会先阅读需求，识别"since 2023"之
 - **默认方案是最好的平衡。** 和加了语义检索的关键词流水线相比，它的 nDCG@10 更高（0.947 对 0.898，p = 0.02），Recall@20 也更高（p < 0.001），代表作召回率相近（0.34 对 0.40，p = 0.36），快 1.5 秒，OpenAlex 费用只有十分之一。
 - **小模型就够用。** MiniLM（2200 万参数）和 bge-reranker-v2-m3（5.68 亿参数）的得分没有显著差异（p = 0.27），延迟却只有后者的三分之一。OpenAI embedding 的得分也差不多，但每次检索要多调用一次 API。
 - **不是每个想法都有效。** 引文扩展对关键词流水线没有作用，因为它的候选论文里本来就有经典论文。对 Agent 的工具结果做重排能提高它的 nDCG（0.63 → 0.71，p = 0.03），但它的代表作召回率会从 0.25 降到 0.15，所以默认关闭。
+- **手调的加权可以换成学习出来的排序模型。** 设置 `RANKER=learned` 后，重排后的候选论文由一个线性模型排序，模型用评测集的标签训练，共 11 个特征，包括 reranker 得分、引用数、发表年限，以及有多少篇其他候选论文引用了它。在关键词加语义的融合候选池上做留一查询评测，它的 nDCG@10 为 0.930，经典论文召回率为 0.442。手调加权在默认权重下是 0.898 和 0.397（p = 0.06 和 0.14），权重 0.2 时是 0.880 和 0.417（nDCG@10 的 p = 0.008）。在语义候选池上两者没有差别（0.953 对 0.963，p = 0.34），而且模型还没有在引文扩展下测过，所以默认仍然是手调加权（[eval/ranker.md](eval/ranker.md)）。
 - **Agent 在这些指标上得分较低，这是由它的设计决定的。** 它大约调用 2 次工具，推荐 5-6 篇论文，而这些指标奖励的是完整的前 10 / 前 20 篇结果。Agent 的优势在于推荐理由、推荐研究者、处理多部分问题，这些指标衡量不到。
 
 **更便宜的 LLM。** 在默认流程里，LLM 只负责识别日期范围等限制条件，所以小模型就够用。下面三个模型都正确识别出了"since 2023"，检索结果相同，微小差异属于随机误差：
@@ -248,7 +250,7 @@ Agent 的情况则不同：每一步检索都由它规划，模型能力的影�
 
 两项改动之后，gpt-4o-mini 版 Agent 两类错误都没有再出现，94% 的理由完全有据，nDCG@10 为 0.601，token 用量多约 20%。详见[技术报告](docs/report.zh-CN.md#37-agent-的推荐理由是否忠于论文)。
 
-运行 `python eval/run_eval.py` 可以重跑评测。
+运行 `python eval/run_eval.py` 可以重跑评测；`python eval/train_ranker.py` 可以离线重新训练排序模型。
 
 ## Agent 检索（Function Calling）
 
@@ -447,9 +449,9 @@ pytest                      # 后端
 npm --prefix web test       # 前端（先运行 npm --prefix web ci）
 ```
 
-648 个后端测试离线运行，大约 4 秒完成（其中 13 个检查 PostgreSQL 的行锁，在默认的 SQLite 上跳过），用假的 LLM、OpenAlex、reranker、流水线检索器和 OAuth 客户端替代真实服务。测试不使用 `backend/.env` 里的 LLM 和 OpenAlex key，并把 LLM 指向本机一个没有服务监听的端口，因此不会花费 API 额度。389 个前端测试（Vitest 和 React Testing Library）在 jsdom 中运行，`fetch` 被替换成测试桩，大约 7 秒完成。覆盖范围：
+663 个后端测试离线运行，大约 4 秒完成（其中 13 个检查 PostgreSQL 的行锁，在默认的 SQLite 上跳过），用假的 LLM、OpenAlex、reranker、流水线检索器和 OAuth 客户端替代真实服务。测试不使用 `backend/.env` 里的 LLM 和 OpenAlex key，并把 LLM 指向本机一个没有服务监听的端口，因此不会花费 API 额度。389 个前端测试（Vitest 和 React Testing Library）在 jsdom 中运行，`fetch` 被替换成测试桩，大约 7 秒完成。覆盖范围：
 
-- 检索：语义搜索、关键词检索式融合、重复论文合并、过滤条件、重排、引用先验、引文扩展、各策略的默认配置、OpenAlex 额度用尽和请求超时、不暴露 API key 的 OpenAlex 请求错误
+- 检索：语义搜索、关键词检索式融合、重复论文合并、过滤条件、重排、引用先验、学习排序模型（特征、模型文件、在构造的候选池上训练）、引文扩展、各策略的默认配置、OpenAlex 额度用尽和请求超时、不暴露 API key 的 OpenAlex 请求错误
 - 评测指标
 - 健康检查中的 API key 检查：缓存、key 被拒绝、无法判断的情况
 - 数据库：连接地址的处理（从不暴露密码）、每张表、级联删除、复合外键以及唯一约束和 CHECK 约束、迁移的升级和回退（以及迁移与模型一致）、启动时迁移、健康检查中的数据库检查
@@ -486,6 +488,7 @@ backend/
 ├── query_processor.py     # 流水线检索的查询分析
 ├── literature_searcher.py # 流水线检索、论文详情
 ├── retrieval.py           # 检索：语义召回和关键词召回、reranker、引文扩展
+├── ranker.py              # 学习排序模型：特征和线性模型（ranker_model.json）
 ├── research_analyzer.py   # 用 LLM 分析论文
 ├── openalex_client.py     # OpenAlex API 客户端
 ├── usage_limits.py        # 公开部署时的访客级和每日用量限制

@@ -91,6 +91,7 @@ Set these in `backend/.env`:
 | `RETRIEVAL_STRATEGY` | `semantic` | `semantic` (semantic search + citation expansion), `multi_query` (focused keyword searches) or `single_query` (the original pipeline, kept as a baseline) |
 | `RERANKER` | `cross-encoder` | `none`, `embedding[:model]` or `cross-encoder[:Hugging Face model]`; the default model is `cross-encoder/ms-marco-MiniLM-L-6-v2` |
 | `RERANK_CITATION_WEIGHT` | per strategy | Weight of a citation-count prior in the final score (`semantic` 0.2, `multi_query` 0.1) |
+| `RANKER` | `blend` | How the final order is set: `blend` (the reranker's score with the citation prior) or `learned` (a linear model trained on the benchmark's labels; needs a reranker) |
 | `CITATION_EXPANSION` | per strategy | Also rerank papers co-cited by the top results (on for `semantic`) |
 | `SEMANTIC_RECALL` | `false` | `multi_query` only: also run a semantic search on the whole request |
 | `AGENT_RERANK` | `false` | Rerank the agent's `search_papers` results with `RERANKER` |
@@ -213,6 +214,7 @@ What the numbers show:
 - **The default is the best balance.** Against the keyword pipeline (with a semantic channel added), it has higher nDCG@10 (0.947 vs 0.898, p = 0.02) and Recall@20 (p < 0.001), similar canonical recall (0.34 vs 0.40, p = 0.36), is 1.5 s faster, and costs a tenth of the OpenAlex budget.
 - **A small cross-encoder is enough.** MiniLM (22M) scores the same as bge-reranker-v2-m3 (568M, p = 0.27) at a third of the latency. OpenAI embeddings score about the same but cost an API call per search.
 - **Not every idea helped.** Citation expansion does nothing for the keyword pipeline, whose candidates already include the classics. Reranking the agent's tool results raised its nDCG (0.63 → 0.71, p = 0.03) but cut its canonical recall from 0.25 to 0.15, so it's off by default.
+- **A learned ranker can replace the hand-set blend.** `RANKER=learned` orders the reranked candidates with a linear model trained on the benchmark's labels. Its 11 features include the reranker's score, citations, age and how many other candidates cite the paper. Evaluated leave-one-query-out on the fused keyword + semantic pool, it reaches nDCG@10 0.930 with canonical recall 0.442. The blend reaches 0.898 and 0.397 at its default weight (p = 0.06 and 0.14) and 0.880 and 0.417 at weight 0.2 (p = 0.008 for nDCG@10). On the semantic pool there is no difference (0.953 vs 0.963, p = 0.34), and the model has not been measured with citation expansion, so the blend stays the default ([eval/ranker.md](eval/ranker.md)).
 - **The agent scores lower on these metrics by design.** It recommends about 5-6 papers after about 2 tool calls, while the metrics reward a full top 10/20. Its strengths are explanations, researchers and multi-part questions, which these metrics don't measure.
 
 **Cheaper LLMs.** In the default pipeline the LLM only extracts constraints such as a date range, so a small model is enough. All three models below read "since 2023" correctly and produce the same retrieval, so the small differences are noise:
@@ -248,7 +250,7 @@ The most serious error, which all three models made on the same paper, was repea
 
 With both, the gpt-4o-mini agent made neither error, 94% of its reasons were fully supported, and nDCG@10 was 0.601, at about 20% more tokens. See the [report](docs/report.md#37-are-the-agents-reasons-faithful) for details.
 
-Run it with `python eval/run_eval.py`.
+Run it with `python eval/run_eval.py`; `python eval/train_ranker.py` retrains the learned ranker offline.
 
 ## Agent Search (Function Calling)
 
@@ -447,9 +449,9 @@ pytest                      # backend
 npm --prefix web test       # frontend (after npm --prefix web ci)
 ```
 
-The 648 backend tests run offline in about 4 seconds; 13 of them check PostgreSQL's row locks and are skipped on SQLite, the default. Fake LLM, OpenAlex, reranker, pipeline searcher and OAuth clients stand in for the real services. The tests don't use the LLM or OpenAlex keys in `backend/.env`, and they point the LLM at a closed local port, so they never spend API credit. The 389 frontend tests (Vitest and React Testing Library) run in jsdom against a stubbed `fetch`, in about 7 seconds. The tests cover:
+The 663 backend tests run offline in about 4 seconds; 13 of them check PostgreSQL's row locks and are skipped on SQLite, the default. Fake LLM, OpenAlex, reranker, pipeline searcher and OAuth clients stand in for the real services. The tests don't use the LLM or OpenAlex keys in `backend/.env`, and they point the LLM at a closed local port, so they never spend API credit. The 389 frontend tests (Vitest and React Testing Library) run in jsdom against a stubbed `fetch`, in about 7 seconds. The tests cover:
 
-- retrieval: semantic search, keyword query fusion, duplicate merging, filters, reranking, the citation prior, citation expansion, strategy defaults, OpenAlex budget errors and timeouts, OpenAlex request errors that never show the API key
+- retrieval: semantic search, keyword query fusion, duplicate merging, filters, reranking, the citation prior, the learned ranker (its features, the model file, training on made-up pools), citation expansion, strategy defaults, OpenAlex budget errors and timeouts, OpenAlex request errors that never show the API key
 - the evaluation metrics
 - the health check's API key check: caching, rejected keys, inconclusive failures
 - the database: URL handling (never quoting the password), every table, cascading deletes, the composite foreign keys and the unique and CHECK constraints, migrating up and down (and that the migrations match the models), migrating at startup, and the health check's database check
@@ -486,6 +488,7 @@ backend/
 ├── query_processor.py     # Query analysis for pipeline search
 ├── literature_searcher.py # Pipeline search and publication details
 ├── retrieval.py           # Retrieval: semantic and keyword recall, rerankers, citation expansion
+├── ranker.py              # Learned ranker: features and the linear model (ranker_model.json)
 ├── research_analyzer.py   # LLM analysis of publications
 ├── openalex_client.py     # OpenAlex API client
 ├── usage_limits.py        # Per-client and daily limits for public deployments
