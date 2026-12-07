@@ -1,0 +1,3 @@
+Dockerfile
+testdata
+*_test.go

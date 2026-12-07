@@ -36,6 +36,8 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, List, Optional, Sequence, Tuple
 
+import requests
+
 from openalex_client import OpenAlexClient, reconstruct_abstract
 
 logger = logging.getLogger("retrieval")
@@ -130,6 +132,50 @@ def recall(
             works = [w for w in works if (w.get("cited_by_count") or 0) >= min_citations]
         lists.append(works)
     return fuse(lists)
+
+
+class RecallServiceError(Exception):
+    """The recall service couldn't be reached or gave an answer that makes no sense."""
+
+
+def recall_remote(
+    url: str,
+    queries: Sequence[str],
+    from_year: Optional[int] = None,
+    to_year: Optional[int] = None,
+    min_citations: Optional[int] = None,
+    per_query: int = 25,
+    searches: Sequence[Tuple[str, str]] = RECALL_SEARCHES,
+    semantic_query: Optional[str] = None,
+    timeout: Tuple[float, float] = (3, 75),
+) -> List[Dict]:
+    """
+    recall(), done by the recall service at `url` (recall/, written in Go): it runs the same
+    searches at once, fuses them the same way, and remembers recent OpenAlex answers.
+
+    Returns what recall() returns. Raises RuntimeError if every OpenAlex search failed, as
+    recall() does, and RecallServiceError if the service itself is the problem, so the caller
+    can search OpenAlex directly instead. `timeout` is (connect, read) seconds; the service
+    gives up on a request after 60 s.
+    """
+    payload = {"queries": list(queries), "semantic_query": semantic_query or "", "from_year": from_year,
+               "to_year": to_year, "min_citations": min_citations, "per_query": per_query,
+               "searches": [list(pair) for pair in searches]}
+    try:
+        response = requests.post(url.rstrip("/") + "/recall", json=payload, timeout=timeout)
+        data = response.json()
+    except (requests.exceptions.RequestException, ValueError) as e:
+        raise RecallServiceError(type(e).__name__) from e
+    if not isinstance(data, dict):
+        raise RecallServiceError(f"HTTP {response.status_code} with an unexpected body")
+    if response.status_code == 502 and data.get("error"):  # The service works; OpenAlex doesn't
+        raise RuntimeError(data["error"])
+    if response.status_code != 200 or not isinstance(data.get("works"), list):
+        raise RecallServiceError(f"HTTP {response.status_code}: {str(data.get('error') or '')[:200]}")
+    for failed in data.get("failed") or []:
+        logger.warning(f"Search '{failed.get('query')}' ({failed.get('sort')}, {failed.get('field')}) failed: "
+                       f"{failed.get('error')}")
+    return data["works"]
 
 
 def fuse(result_lists: Sequence[List[Dict]], base: Optional[List[Dict]] = None) -> List[Dict]:

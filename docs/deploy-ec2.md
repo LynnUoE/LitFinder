@@ -243,8 +243,9 @@ claude mcp add --transport http litfinder-cloud https://YOUR_ADDRESS/mcp --heade
 |---|---|
 | `test` | Checks the database migrations against the models, then runs the offline backend tests on PostgreSQL |
 | `frontend` | Typechecks, lints, tests and builds the React app in `web/` |
+| `recall` | Checks the formatting of the Go recall service in `recall/`, vets it, runs its tests with the race detector and builds its image |
 | `docker` | Builds the production image and runs `deploy/smoke-test.sh` on it, with a stub LLM so nothing reaches a paid API: the app serves the frontend and the API; the agent's event stream passes through `deploy/Caddyfile` uncompressed and one event at a time, while the frontend's script comes back compressed; the agent starts no LLM call after the client disconnects; the app migrates a PostgreSQL database when it starts; and sign-in with a placeholder GitHub app starts with `state` and PKCE, without contacting GitHub |
-| `deploy` | On `main` only, after the other three pass: connects to the server over SSH, which fast-forwards to the commit and runs `deploy/deploy.sh`; then checks `/api/health_check` on the live site |
+| `deploy` | On `main` only, after the other four pass: connects to the server over SSH, which fast-forwards to the commit and runs `deploy/deploy.sh`; then checks `/api/health_check` on the live site |
 
 So merging a pull request updates the site, and a commit that fails the tests or doesn't build is never deployed. The `deploy` job is skipped until you turn it on:
 

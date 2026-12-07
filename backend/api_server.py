@@ -60,6 +60,9 @@ class Config:
     # How the final order is set: blend (the reranker's score with the citation prior above) or
     # learned (the model in ranker_model.json, trained on eval/'s labels; see eval/ranker.md)
     RANKER = os.getenv("RANKER") or "blend"
+    # Address of the recall service (recall/, in Go), e.g. http://recall:8090. It runs the recall
+    # searches and remembers recent OpenAlex answers. Unset: this process runs them
+    RECALL_SERVICE_URL = os.getenv("RECALL_SERVICE_URL") or None
     # Add papers co-cited by the top candidates (one cheap OpenAlex request per search).
     # Unset: the strategy's default (on for semantic, where it recovers foundational papers)
     CITATION_EXPANSION = (os.environ["CITATION_EXPANSION"].lower() == "true"
@@ -238,7 +241,8 @@ def get_literature_searcher() -> LiteratureSearcher:
             citation_weight=Config.RERANK_CITATION_WEIGHT,
             citation_expansion=Config.CITATION_EXPANSION,
             semantic_recall=Config.SEMANTIC_RECALL,
-            ranker=Config.RANKER
+            ranker=Config.RANKER,
+            recall_service_url=Config.RECALL_SERVICE_URL
         )
     return literature_searcher
 

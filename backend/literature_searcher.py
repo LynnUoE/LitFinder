@@ -8,8 +8,8 @@ from dataclasses import dataclass, field, asdict
 from openalex_client import create_client, OpenAlexClient, WorkResult, reconstruct_abstract
 from llm import DEFAULT_LLM_MODEL
 from ranker import LinearRanker
-from retrieval import (RECALL_SEARCHES, MemoReranker, Reranker, create_reranker, expand_by_citations, recall,
-                       rerank)
+from retrieval import (RECALL_SEARCHES, MemoReranker, RecallServiceError, Reranker, create_reranker,
+                       expand_by_citations, recall, recall_remote, rerank)
 from query_processor import create_query_processor, QueryProcessor
 from research_analyzer import create_analyzer, ResearchAnalyzer
 
@@ -66,7 +66,8 @@ class LiteratureSearcher:
         recall_per_query: int = 25,
         citation_expansion: bool = False,
         semantic_recall: bool = False,
-        ranker: Optional[LinearRanker] = None
+        ranker: Optional[LinearRanker] = None,
+        recall_service_url: Optional[str] = None
     ):
         """
         Initialize the literature searcher
@@ -93,6 +94,8 @@ class LiteratureSearcher:
                 during multi_query recall (one extra OpenAlex request); 'semantic' always does
             ranker: Learned ranker that sets the final order from the reranker's scores,
                 in place of the citation_weight blend (needs a reranker)
+            recall_service_url: Address of the recall service (recall/), which then runs the
+                recall searches; without it, or when it can't be reached, this process does
         """
         if retrieval_strategy not in RETRIEVAL_STRATEGIES:
             raise ValueError(f"retrieval_strategy must be one of {RETRIEVAL_STRATEGIES}")
@@ -109,6 +112,7 @@ class LiteratureSearcher:
         self.citation_expansion = citation_expansion
         self.semantic_recall = semantic_recall
         self.ranker = ranker
+        self.recall_service_url = recall_service_url
         
         # Setup result cache
         self.result_cache = {}
@@ -308,9 +312,16 @@ class LiteratureSearcher:
         """
         plan = self.recall_plan(structured_query, query)
         self.logger.info(f"Recall plan: {plan}")
-        return recall(self.openalex_client, plan['queries'], from_year=from_year, to_year=to_year,
-                      min_citations=min_citations, per_query=self.recall_per_query,
-                      searches=self.recall_searches, semantic_query=plan['semantic_query'])
+        arguments = dict(from_year=from_year, to_year=to_year, min_citations=min_citations,
+                         per_query=self.recall_per_query, searches=self.recall_searches,
+                         semantic_query=plan['semantic_query'])
+        if self.recall_service_url:
+            try:
+                return recall_remote(self.recall_service_url, plan['queries'], **arguments)
+            except RecallServiceError as e:
+                # The service is an optimization; a search must not fail because it is down
+                self.logger.warning(f"Recall service unavailable ({e}); searching OpenAlex from this process")
+        return recall(self.openalex_client, plan['queries'], **arguments)
     
     def recall_plan(self, structured_query: Dict, query: Optional[str]) -> Dict:
         """
@@ -1306,7 +1317,8 @@ def create_literature_searcher(
     citation_weight: Optional[float] = None,
     citation_expansion: Optional[bool] = None,
     semantic_recall: bool = False,
-    ranker: Optional[str] = None
+    ranker: Optional[str] = None,
+    recall_service_url: Optional[str] = None
 ) -> LiteratureSearcher:
     """
     Factory function to create a LiteratureSearcher instance.
@@ -1326,7 +1338,8 @@ def create_literature_searcher(
     searcher = LiteratureSearcher(openai_api_key, email_for_openalex, openalex_api_key,
                                   llm_model=llm_model, llm_base_url=llm_base_url, query_llm_model=query_llm_model,
                                   retrieval_strategy=retrieval_strategy, citation_weight=citation_weight,
-                                  citation_expansion=citation_expansion, semantic_recall=semantic_recall)
+                                  citation_expansion=citation_expansion, semantic_recall=semantic_recall,
+                                  recall_service_url=(recall_service_url or "").strip() or None)
     # The embedding reranker reuses the LLM provider's client
     searcher.reranker = create_reranker(reranker, llm_client=searcher.query_processor.client)
     if ranker == "learned":

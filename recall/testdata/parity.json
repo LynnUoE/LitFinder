@@ -1,0 +1,1455 @@
+{
+ "about": "Keys and fused orders computed by backend/retrieval.py. tests/test_recall_service.py checks that Python still gives them, and recall/fuse_test.go that Go gives the same.",
+ "titles": [
+  {
+   "title": "",
+   "key": ""
+  },
+  {
+   "title": "   ",
+   "key": ""
+  },
+  {
+   "title": "?!...",
+   "key": ""
+  },
+  {
+   "title": "Attention Is All You Need",
+   "key": "attention is all you need"
+  },
+  {
+   "title": "Exploring the Limits of Transfer Learning with a Unified Text-to-Text\\n Transformer",
+   "key": "exploring the limits of transfer learning with a unified text to text transformer"
+  },
+  {
+   "title": "Café Müller: naïve façade — coöperate",
+   "key": "cafe muller naive facade cooperate"
+  },
+  {
+   "title": "ΟΔΥΣΣΕΥΣ ΚΑΙ ΠΗΝΕΛΟΠΗ",
+   "key": "οδυσσευς και πηνελοπη"
+  },
+  {
+   "title": "ΣΟΦΙΑ: Η ΓΝΩΣΙΣ",
+   "key": "σοφια η γνωσις"
+  },
+  {
+   "title": "Σ",
+   "key": "σ"
+  },
+  {
+   "title": "ΑΣ ΣΑΣ",
+   "key": "ας σας"
+  },
+  {
+   "title": "Όσος",
+   "key": "οσος"
+  },
+  {
+   "title": "İstanbul’da DİL",
+   "key": "istanbul da dil"
+  },
+  {
+   "title": "Straße und GROẞ",
+   "key": "straße und groß"
+  },
+  {
+   "title": "ﬁnite ﬂow of the ﬃnal ﬀect",
+   "key": "finite flow of the ffinal ffect"
+  },
+  {
+   "title": "Ｆｕｌｌ－ｗｉｄｔｈ ＴＩＴＬＥ １２３",
+   "key": "full width title 123"
+  },
+  {
+   "title": "E = mc² and H₂O at 10⁻³ ½ Ⅻ",
+   "key": "e mc2 and h2o at 10 3 1 2 xii"
+  },
+  {
+   "title": "snake_case__and--kebab",
+   "key": "snake case and kebab"
+  },
+  {
+   "title": "深度学习：图神经网络综述",
+   "key": "深度学习 图神经网络综述"
+  },
+  {
+   "title": "機械学習のためのカーネル法",
+   "key": "機械学習のためのカーネル法"
+  },
+  {
+   "title": "हिंदी में शोध पत्र",
+   "key": "ह द म श ध पतर"
+  },
+  {
+   "title": "دراسة في التعلم الآلي",
+   "key": "دراسة في التعلم الالي"
+  },
+  {
+   "title": "Ελληνικός τίτλος με τόνους",
+   "key": "ελληνικος τιτλος με τονους"
+  },
+  {
+   "title": "Тихий Дон: роман",
+   "key": "тихии дон роман"
+  },
+  {
+   "title": "Emoji 🚀 in a title 👩‍🔬",
+   "key": "emoji in a title"
+  },
+  {
+   "title": "Tab\tand\nnewline and nbsp",
+   "key": "tab and newline and nbsp"
+  },
+  {
+   "title": "L'Hôpital's rule — d’Alembert",
+   "key": "l hopital s rule d alembert"
+  },
+  {
+   "title": "Ǆungla Ǉubav ǅ",
+   "key": "dzungla ljubav dz"
+  },
+  {
+   "title": "C++ / C# & F#: a comparison (2nd ed.)",
+   "key": "c c f a comparison 2nd ed"
+  },
+  {
+   "title": "α-Synuclein and β-amyloid in Parkinson’s",
+   "key": "α synuclein and β amyloid in parkinson s"
+  },
+  {
+   "title": "ⅣTH International ①②③",
+   "key": "ivth international 123"
+  },
+  {
+   "title": "ÅNGSTRÖM Å K Ω",
+   "key": "angstrom a k ω"
+  },
+  {
+   "title": "Ḗ ṩ ǖ multiple accents",
+   "key": "e s u multiple accents"
+  },
+  {
+   "title": "ʼn ŉ ſ long s",
+   "key": "ʼn ʼn s long s"
+  },
+  {
+   "title": "한국어 제목 연구",
+   "key": "한국어 제목 연구"
+  },
+  {
+   "title": "ไทย ภาษา",
+   "key": "ไทย ภาษา"
+  },
+  {
+   "title": "Ünïcödé___UNDER__SCORE",
+   "key": "unicode under score"
+  },
+  {
+   "title": "The ΔΣ modulator's ΣΔ ADC.",
+   "key": "the δς modulator s σδ adc"
+  },
+  {
+   "title": "ΤΕΛΟΣ.",
+   "key": "τελος"
+  },
+  {
+   "title": "ΤΕΛΟΣ'",
+   "key": "τελος"
+  },
+  {
+   "title": "Σ’ ΑΓΑΠΩ",
+   "key": "σ αγαπω"
+  },
+  {
+   "title": "A&amp;B &lt;i&gt;in vitro&lt;/i&gt;",
+   "key": "a amp b lt i gt in vitro lt i gt"
+  },
+  {
+   "title": "A Candidozyma ( Candida ) auris– Optimized Episomal Plasmid–Induced Cas9-Editing System Reveals the Direct Impact of the S639F-Encoding FKS1 Mutation",
+   "key": "a candidozyma candida auris optimized episomal plasmid induced cas9 editing system reveals the direct impact of the s639f encoding fks1 mutation"
+  },
+  {
+   "title": "A Clinician’s Guide to mRNA Vaccines: Enabling Technology, Safety, and Efficacy",
+   "key": "a clinician s guide to mrna vaccines enabling technology safety and efficacy"
+  },
+  {
+   "title": "A Comprehensive Review of the Works of Literature for the Prediction of Protein Structure—Perceptions on Traditional and Deep Learning Approaches",
+   "key": "a comprehensive review of the works of literature for the prediction of protein structure perceptions on traditional and deep learning approaches"
+  },
+  {
+   "title": "A Fast Deposition‐Crystallization Procedure for Highly Efficient Lead Iodide Perovskite Thin‐Film Solar Cells",
+   "key": "a fast deposition crystallization procedure for highly efficient lead iodide perovskite thin film solar cells"
+  },
+  {
+   "title": "A GPT‐4 Reticular Chemist for Guiding MOF Discovery**",
+   "key": "a gpt 4 reticular chemist for guiding mof discovery"
+  },
+  {
+   "title": "A Machine Learning‐Based Global Atmospheric Forecast Model",
+   "key": "a machine learning based global atmospheric forecast model"
+  },
+  {
+   "title": "A Moisture-in-Oil Model for Power Transformer Monitoring—Part I: Theoretical Foundation",
+   "key": "a moisture in oil model for power transformer monitoring part i theoretical foundation"
+  },
+  {
+   "title": "A Review of Deep Learning‐Based Medical Image Segmentation",
+   "key": "a review of deep learning based medical image segmentation"
+  },
+  {
+   "title": "A comprehensive survey of Vision–Language Models: Pretrained models, fine-tuning, prompt engineering, adapters, and benchmark datasets",
+   "key": "a comprehensive survey of vision language models pretrained models fine tuning prompt engineering adapters and benchmark datasets"
+  },
+  {
+   "title": "A differential privacy‐preserving deep learning caching framework for heterogeneous communication network systems",
+   "key": "a differential privacy preserving deep learning caching framework for heterogeneous communication network systems"
+  },
+  {
+   "title": "A novel feasibility analysis method for black‐box processes using a radial basis function adaptive sampling approach",
+   "key": "a novel feasibility analysis method for black box processes using a radial basis function adaptive sampling approach"
+  },
+  {
+   "title": "A numerical model for the computation of radiance distributions in natural waters with wind‐roughened surfaces",
+   "key": "a numerical model for the computation of radiance distributions in natural waters with wind roughened surfaces"
+  },
+  {
+   "title": "A review of operational methods of variational and ensemble‐variational data assimilation",
+   "key": "a review of operational methods of variational and ensemble variational data assimilation"
+  },
+  {
+   "title": "A spatially explicit analysis of wheat and maize yield sensitivity to changing groundwater levels in Hungary, 1961–2010",
+   "key": "a spatially explicit analysis of wheat and maize yield sensitivity to changing groundwater levels in hungary 1961 2010"
+  },
+  {
+   "title": "A survey and taxonomy of adversarial neural networks for text‐to‐image synthesis",
+   "key": "a survey and taxonomy of adversarial neural networks for text to image synthesis"
+  },
+  {
+   "title": "A third booster dose may be necessary to mitigate neutralizing antibody fading after inoculation with two doses of an inactivated SARS‐CoV‐2 vaccine",
+   "key": "a third booster dose may be necessary to mitigate neutralizing antibody fading after inoculation with two doses of an inactivated sars cov 2 vaccine"
+  },
+  {
+   "title": "A vision–language foundation model for the generation of realistic chest X-ray images",
+   "key": "a vision language foundation model for the generation of realistic chest x ray images"
+  },
+  {
+   "title": "AGL-Score: Algebraic Graph Learning Score for Protein–Ligand Binding Scoring, Ranking, Docking, and Screening",
+   "key": "agl score algebraic graph learning score for protein ligand binding scoring ranking docking and screening"
+  },
+  {
+   "title": "AI can be sexist and racist — it’s time to make it fair",
+   "key": "ai can be sexist and racist it s time to make it fair"
+  },
+  {
+   "title": "AI ‐driven adaptive learning for sustainable educational transformation",
+   "key": "ai driven adaptive learning for sustainable educational transformation"
+  },
+  {
+   "title": "AI4People—An Ethical Framework for a Good AI Society: Opportunities, Risks, Principles, and Recommendations",
+   "key": "ai4people an ethical framework for a good ai society opportunities risks principles and recommendations"
+  },
+  {
+   "title": "ARGOS 8 variants generated by CRISPR ‐Cas9 improve maize grain yield under field drought stress conditions",
+   "key": "argos 8 variants generated by crispr cas9 improve maize grain yield under field drought stress conditions"
+  },
+  {
+   "title": "Accelerating the integration of ChatGPT and other large‐scale AI models into biomedical research and healthcare",
+   "key": "accelerating the integration of chatgpt and other large scale ai models into biomedical research and healthcare"
+  },
+  {
+   "title": "Additive engineering for highly efficient organic–inorganic halide perovskite solar cells: recent advances and perspectives",
+   "key": "additive engineering for highly efficient organic inorganic halide perovskite solar cells recent advances and perspectives"
+  },
+  {
+   "title": "Adversarial Deep Learning based Dampster–Shafer data fusion model for intelligent transportation system",
+   "key": "adversarial deep learning based dampster shafer data fusion model for intelligent transportation system"
+  },
+  {
+   "title": "Agentic AI in services: orchestrating human–machine synergy for service excellence",
+   "key": "agentic ai in services orchestrating human machine synergy for service excellence"
+  },
+  {
+   "title": "All-inorganic 0D/3D Cs 4 Pb(IBr) 6 /CsPbI 3−x Br x mixed-dimensional perovskite solar cells with enhanced efficiency and stability",
+   "key": "all inorganic 0d 3d cs 4 pb ibr 6 cspbi 3 x br x mixed dimensional perovskite solar cells with enhanced efficiency and stability"
+  },
+  {
+   "title": "Almanac — Retrieval-Augmented Language Models for Clinical Medicine",
+   "key": "almanac retrieval augmented language models for clinical medicine"
+  },
+  {
+   "title": "An Activation‐Based Model of Sentence Processing as Skilled Memory Retrieval",
+   "key": "an activation based model of sentence processing as skilled memory retrieval"
+  },
+  {
+   "title": "An Information–Theoretic Model of Abduction for Detecting Hallucinations in Explanations",
+   "key": "an information theoretic model of abduction for detecting hallucinations in explanations"
+  },
+  {
+   "title": "An adenine base editor with expanded targeting scope using SpCas9‐ NG v1 in rice",
+   "key": "an adenine base editor with expanded targeting scope using spcas9 ng v1 in rice"
+  },
+  {
+   "title": "An improved stochastic gradient descent algorithm based on Rényi differential privacy",
+   "key": "an improved stochastic gradient descent algorithm based on renyi differential privacy"
+  },
+  {
+   "title": "An improved transformer‐based model for long‐term 4D trajectory prediction in civil aviation",
+   "key": "an improved transformer based model for long term 4d trajectory prediction in civil aviation"
+  },
+  {
+   "title": "Analysis of distance‐based protein structure prediction by deep learning in CASP13",
+   "key": "analysis of distance based protein structure prediction by deep learning in casp13"
+  },
+  {
+   "title": "Ankh ☥: Optimized Protein Language Model Unlocks General-Purpose Modelling",
+   "key": "ankh optimized protein language model unlocks general purpose modelling"
+  },
+  {
+   "title": "Application of the CRISPR–Cas System for Efficient Genome Engineering in Plants",
+   "key": "application of the crispr cas system for efficient genome engineering in plants"
+  },
+  {
+   "title": "Architectures et Apprentissage pour l’Interprétation d’Image",
+   "key": "architectures et apprentissage pour l interpretation d image"
+  },
+  {
+   "title": "Artery–vein segmentation in fundus images using a fully convolutional network",
+   "key": "artery vein segmentation in fundus images using a fully convolutional network"
+  },
+  {
+   "title": "Artificial Neural Networks and Machine Learning – ICANN 2019: Deep Learning 28th International Conference on Artificial Neural Networks, Munich, Germany, September 17–19, 2019, Proceedings, Part II",
+   "key": "artificial neural networks and machine learning icann 2019 deep learning 28th international conference on artificial neural networks munich germany september 17 19 2019 proceedings part ii"
+  },
+  {
+   "title": "Artificial intelligence in the prediction of protein–ligand interactions: recent advances and future directions",
+   "key": "artificial intelligence in the prediction of protein ligand interactions recent advances and future directions"
+  },
+  {
+   "title": "Assessing the risks of ‘infodemics’ in response to COVID-19 epidemics",
+   "key": "assessing the risks of infodemics in response to covid 19 epidemics"
+  },
+  {
+   "title": "Attention Memory Patterns — What Models Actually Store in KV-Cache",
+   "key": "attention memory patterns what models actually store in kv cache"
+  },
+  {
+   "title": "Attribution of extreme weather and climate‐related events",
+   "key": "attribution of extreme weather and climate related events"
+  },
+  {
+   "title": "Augmenting human innovation teams with artificial intelligence: Exploring transformer‐based language models",
+   "key": "augmenting human innovation teams with artificial intelligence exploring transformer based language models"
+  },
+  {
+   "title": "BLAT —The BLAST -Like Alignment Tool",
+   "key": "blat the blast like alignment tool"
+  },
+  {
+   "title": "Bandgap‐Tunable Cesium Lead Halide Perovskites with High Thermal Stability for Efficient Solar Cells",
+   "key": "bandgap tunable cesium lead halide perovskites with high thermal stability for efficient solar cells"
+  },
+  {
+   "title": "Benefit of Grain Boundaries in Organic–Inorganic Halide Planar Perovskite Solar Cells",
+   "key": "benefit of grain boundaries in organic inorganic halide planar perovskite solar cells"
+  },
+  {
+   "title": "Beyond misinformation: Understanding and coping with the “post-truth” era.",
+   "key": "beyond misinformation understanding and coping with the post truth era"
+  },
+  {
+   "title": "Bias in data‐driven artificial intelligence systems—An introductory survey",
+   "key": "bias in data driven artificial intelligence systems an introductory survey"
+  },
+  {
+   "title": "Bias, Discrimination and Decision‐Making",
+   "key": "bias discrimination and decision making"
+  },
+  {
+   "title": "Biased algorithms: here’s a more radical approach to creating fairness",
+   "key": "biased algorithms here s a more radical approach to creating fairness"
+  },
+  {
+   "title": "Bio-char Sequestration in Terrestrial Ecosystems – A Review",
+   "key": "bio char sequestration in terrestrial ecosystems a review"
+  },
+  {
+   "title": "Building attention and edge message passing neural networks for bioactivity and physical–chemical property prediction",
+   "key": "building attention and edge message passing neural networks for bioactivity and physical chemical property prediction"
+  },
+  {
+   "title": "Building envelopes toward energy‐efficient buildings: A balanced multi‐approach decision making",
+   "key": "building envelopes toward energy efficient buildings a balanced multi approach decision making"
+  },
+  {
+   "title": "CNN–Patch–Transformer-Based Temperature Prediction Model for Battery Energy Storage Systems",
+   "key": "cnn patch transformer based temperature prediction model for battery energy storage systems"
+  },
+  {
+   "title": "CRISPR/Cas Systems in Genome Editing: Methodologies and Tools for sgRNA Design, Off‐Target Evaluation, and Strategies to Mitigate Off‐Target Effects",
+   "key": "crispr cas systems in genome editing methodologies and tools for sgrna design off target evaluation and strategies to mitigate off target effects"
+  },
+  {
+   "title": "CRISPR–Cas applications in agriculture and plant research",
+   "key": "crispr cas applications in agriculture and plant research"
+  },
+  {
+   "title": "CRISPR–Cas in its prime",
+   "key": "crispr cas in its prime"
+  },
+  {
+   "title": "Can Machines Learn to Predict Weather? Using Deep Learning to Predict Gridded 500‐hPa Geopotential Height From Historical Weather Data",
+   "key": "can machines learn to predict weather using deep learning to predict gridded 500 hpa geopotential height from historical weather data"
+  },
+  {
+   "title": "Chapter 2: Adopting a risk‐based approach",
+   "key": "chapter 2 adopting a risk based approach"
+  },
+  {
+   "title": "Charge-Carrier Dynamics in 2D Hybrid Metal–Halide Perovskites",
+   "key": "charge carrier dynamics in 2d hybrid metal halide perovskites"
+  },
+  {
+   "title": "ChatGPT and a new academic reality: Artificial Intelligence‐written research papers and the ethics of the large language models in scholarly publishing",
+   "key": "chatgpt and a new academic reality artificial intelligence written research papers and the ethics of the large language models in scholarly publishing"
+  },
+  {
+   "title": "ChemInform Abstract: High‐Efficiency Flexible Solar Cells Based on Organometal Halide Perovskites",
+   "key": "cheminform abstract high efficiency flexible solar cells based on organometal halide perovskites"
+  },
+  {
+   "title": "Cinematic rendering – an alternative to volume rendering for 3D computed tomography imaging",
+   "key": "cinematic rendering an alternative to volume rendering for 3d computed tomography imaging"
+  },
+  {
+   "title": "Cleavage of p75 Neurotrophin Receptor by α-Secretase and γ-Secretase Requires Specific Receptor Domains",
+   "key": "cleavage of p75 neurotrophin receptor by α secretase and γ secretase requires specific receptor domains"
+  },
+  {
+   "title": "Climate–crop yield relationships at provincial scales in China and the impacts of recent climate trends",
+   "key": "climate crop yield relationships at provincial scales in china and the impacts of recent climate trends"
+  },
+  {
+   "title": "Clinical Characteristics of 138 Hospitalized Patients With 2019 Novel Coronavirus–Infected Pneumonia in Wuhan, China",
+   "key": "clinical characteristics of 138 hospitalized patients with 2019 novel coronavirus infected pneumonia in wuhan china"
+  },
+  {
+   "title": "Clinical-Pathologic Conference: Use and choice of statistical methods for the clinical study, “Superficial adenocarcinoma of the esophagus”",
+   "key": "clinical pathologic conference use and choice of statistical methods for the clinical study superficial adenocarcinoma of the esophagus"
+  },
+  {
+   "title": "Cohort Profile: The transition from childhood to adolescence in European children–how I.Family extends the IDEFICS cohort",
+   "key": "cohort profile the transition from childhood to adolescence in european children how i family extends the idefics cohort"
+  },
+  {
+   "title": "Comment on “Characteristics and trends in various forms of the Palmer Drought Severity Index (PDSI) during 1900–2008” by Aiguo Dai",
+   "key": "comment on characteristics and trends in various forms of the palmer drought severity index pdsi during 1900 2008 by aiguo dai"
+  },
+  {
+   "title": "Commentary on the EMA Guideline on strategies to identify and mitigate risks for first‐in‐human and early clinical trials with investigational medicinal products",
+   "key": "commentary on the ema guideline on strategies to identify and mitigate risks for first in human and early clinical trials with investigational medicinal products"
+  },
+  {
+   "title": "Complementing the Genome with an “Exposome”: The Outstanding Challenge of Environmental Exposure Measurement in Molecular Epidemiology",
+   "key": "complementing the genome with an exposome the outstanding challenge of environmental exposure measurement in molecular epidemiology"
+  },
+  {
+   "title": "Complex systems approach for sports injuries: moving from risk factor identification to injury pattern recognition—narrative review and new concept",
+   "key": "complex systems approach for sports injuries moving from risk factor identification to injury pattern recognition narrative review and new concept"
+  },
+  {
+   "title": "Control of organic-inorganic halide perovskites in solid-state solar cells： a perspective",
+   "key": "control of organic inorganic halide perovskites in solid state solar cells a perspective"
+  },
+  {
+   "title": "Control of organic–inorganic halide perovskites in solid-state solar cells: a perspective",
+   "key": "control of organic inorganic halide perovskites in solid state solar cells a perspective"
+  },
+  {
+   "title": "Correction: A hybrid LSTM–transformer model for accurate remaining useful life prediction of lithium-ion batteries",
+   "key": "correction a hybrid lstm transformer model for accurate remaining useful life prediction of lithium ion batteries"
+  },
+  {
+   "title": "Correction: Organic–inorganic halide perovskite based solar cells – revolutionary progress in photovoltaics",
+   "key": "correction organic inorganic halide perovskite based solar cells revolutionary progress in photovoltaics"
+  },
+  {
+   "title": "Creating a national urban flood dataset for China from news texts (2000–2022) at the county level",
+   "key": "creating a national urban flood dataset for china from news texts 2000 2022 at the county level"
+  },
+  {
+   "title": "Creation of herbicide‐resistance in allotetraploid peanut using CRISPR /Cas9‐meditated cytosine base‐editing",
+   "key": "creation of herbicide resistance in allotetraploid peanut using crispr cas9 meditated cytosine base editing"
+  },
+  {
+   "title": "Cross-lingual sparse-MoE distillation for efficient low-resource assamese–english and bodo–english translation",
+   "key": "cross lingual sparse moe distillation for efficient low resource assamese english and bodo english translation"
+  },
+  {
+   "title": "Cyclin-Dependent Kinases and Cell Division in Plants—The Nexus",
+   "key": "cyclin dependent kinases and cell division in plants the nexus"
+  },
+  {
+   "title": "DBpedia – A large-scale, multilingual knowledge base extracted from Wikipedia",
+   "key": "dbpedia a large scale multilingual knowledge base extracted from wikipedia"
+  },
+  {
+   "title": "DNA capture by a CRISPR-Cas9–guided adenine base editor",
+   "key": "dna capture by a crispr cas9 guided adenine base editor"
+  },
+  {
+   "title": "DRÆM – A discriminatively trained reconstruction embedding for surface anomaly detection",
+   "key": "dræm a discriminatively trained reconstruction embedding for surface anomaly detection"
+  },
+  {
+   "title": "Data-driven vector soliton solutions of coupled nonlinear Schrödinger equation using a deep learning algorithm",
+   "key": "data driven vector soliton solutions of coupled nonlinear schrodinger equation using a deep learning algorithm"
+  },
+  {
+   "title": "Deep Learning en segmentación de imagen médica",
+   "key": "deep learning en segmentacion de imagen medica"
+  },
+  {
+   "title": "Deep Learning for Household Load Forecasting—A Novel Pooling Deep RNN",
+   "key": "deep learning for household load forecasting a novel pooling deep rnn"
+  },
+  {
+   "title": "Deep learning‐based automated detection of human knee joint's synovial fluid from magnetic resonance images with transfer learning",
+   "key": "deep learning based automated detection of human knee joint s synovial fluid from magnetic resonance images with transfer learning"
+  },
+  {
+   "title": "Deep learning–based image instance segmentation for moisture marks of shield tunnel lining",
+   "key": "deep learning based image instance segmentation for moisture marks of shield tunnel lining"
+  },
+  {
+   "title": "DeepAffinity: interpretable deep learning of compound–protein affinity through unified recurrent and convolutional neural networks",
+   "key": "deepaffinity interpretable deep learning of compound protein affinity through unified recurrent and convolutional neural networks"
+  },
+  {
+   "title": "DeepDTA: deep drug–target binding affinity prediction",
+   "key": "deepdta deep drug target binding affinity prediction"
+  },
+  {
+   "title": "DeepDTAF: a deep learning method to predict protein–ligand binding affinity",
+   "key": "deepdtaf a deep learning method to predict protein ligand binding affinity"
+  },
+  {
+   "title": "DeepMind AI accurately forecasts weather — on a desktop computer",
+   "key": "deepmind ai accurately forecasts weather on a desktop computer"
+  },
+  {
+   "title": "Description of the NASA GEOS Composition Forecast Modeling System GEOS‐CF v1.0",
+   "key": "description of the nasa geos composition forecast modeling system geos cf v1 0"
+  },
+  {
+   "title": "Determinants of individuals’ belief in fake news: A scoping review determinants of belief in fake news",
+   "key": "determinants of individuals belief in fake news a scoping review determinants of belief in fake news"
+  },
+  {
+   "title": "Development of a liver disease–specific large language model chat interface using retrieval-augmented generation",
+   "key": "development of a liver disease specific large language model chat interface using retrieval augmented generation"
+  },
+  {
+   "title": "Dictionary of protein secondary structure: Pattern recognition of hydrogen‐bonded and geometrical features",
+   "key": "dictionary of protein secondary structure pattern recognition of hydrogen bonded and geometrical features"
+  },
+  {
+   "title": "Diffusion Models: Unlocking the “4 Secrets” of High-Quality Image Generation",
+   "key": "diffusion models unlocking the 4 secrets of high quality image generation"
+  },
+  {
+   "title": "Digital activism and youth participation in Indonesia: A qualitative study of social media’s role in contemporary social movements",
+   "key": "digital activism and youth participation in indonesia a qualitative study of social media s role in contemporary social movements"
+  },
+  {
+   "title": "Disease prediction using graph convolutional networks: Application to Autism Spectrum Disorder and Alzheimer’s disease",
+   "key": "disease prediction using graph convolutional networks application to autism spectrum disorder and alzheimer s disease"
+  },
+  {
+   "title": "Distinct antibody and memory B cell responses in SARS-CoV-2 naïve and recovered individuals after mRNA vaccination",
+   "key": "distinct antibody and memory b cell responses in sars cov 2 naive and recovered individuals after mrna vaccination"
+  },
+  {
+   "title": "Doxorubicin—An Agent with Multiple Mechanisms of Anticancer Activity",
+   "key": "doxorubicin an agent with multiple mechanisms of anticancer activity"
+  },
+  {
+   "title": "EEGNet: a compact convolutional neural network for EEG-based brain–computer interfaces",
+   "key": "eegnet a compact convolutional neural network for eeg based brain computer interfaces"
+  },
+  {
+   "title": "ELWARD : Empowering Language Model With World Insights and Human‐Aligned Reward Design",
+   "key": "elward empowering language model with world insights and human aligned reward design"
+  },
+  {
+   "title": "EXplainable Artificial Intelligence (XAI)—From Theory to Methods and Applications",
+   "key": "explainable artificial intelligence xai from theory to methods and applications"
+  },
+  {
+   "title": "Early Detection of Alzheimer’s Disease Using Magnetic Resonance Imaging: A Novel Approach Combining Convolutional Neural Networks and Ensemble Learning",
+   "key": "early detection of alzheimer s disease using magnetic resonance imaging a novel approach combining convolutional neural networks and ensemble learning"
+  },
+  {
+   "title": "Early immune responses in Atlantic salmon (Salmo salar L.) after immunization with PLGA nanoparticles loaded with a model antigen and β-glucan",
+   "key": "early immune responses in atlantic salmon salmo salar l after immunization with plga nanoparticles loaded with a model antigen and β glucan"
+  },
+  {
+   "title": "Earthquake transformer—an attentive deep-learning model for simultaneous earthquake detection and phase picking",
+   "key": "earthquake transformer an attentive deep learning model for simultaneous earthquake detection and phase picking"
+  },
+  {
+   "title": "Editorial: Some early insights into the use of AI tools within urban design and planning research – risks and opportunities",
+   "key": "editorial some early insights into the use of ai tools within urban design and planning research risks and opportunities"
+  },
+  {
+   "title": "Efficient ambient-air-stable solar cells with 2D–3D heterostructured butylammonium-caesium-formamidinium lead halide perovskites",
+   "key": "efficient ambient air stable solar cells with 2d 3d heterostructured butylammonium caesium formamidinium lead halide perovskites"
+  },
+  {
+   "title": "Efficient and Trustworthy Social Navigation via Explicit and Implicit Robot–Human Communication",
+   "key": "efficient and trustworthy social navigation via explicit and implicit robot human communication"
+  },
+  {
+   "title": "Efficient and Uniform Planar‐Type Perovskite Solar Cells by Simple Sequential Vacuum Deposition",
+   "key": "efficient and uniform planar type perovskite solar cells by simple sequential vacuum deposition"
+  },
+  {
+   "title": "Efficient inorganic–organic hybrid heterojunction solar cells containing perovskite compound and polymeric hole conductors",
+   "key": "efficient inorganic organic hybrid heterojunction solar cells containing perovskite compound and polymeric hole conductors"
+  },
+  {
+   "title": "Efficient training of physics‐informed neural networks via importance sampling",
+   "key": "efficient training of physics informed neural networks via importance sampling"
+  },
+  {
+   "title": "Electron–phonon coupling in hybrid lead halide perovskites",
+   "key": "electron phonon coupling in hybrid lead halide perovskites"
+  },
+  {
+   "title": "Emerging Consensus on ‘Ethical AI’: Human Rights Critique of Stakeholder Guidelines",
+   "key": "emerging consensus on ethical ai human rights critique of stakeholder guidelines"
+  },
+  {
+   "title": "Emotions and Information Diffusion in Social Media—Sentiment of Microblogs and Sharing Behavior",
+   "key": "emotions and information diffusion in social media sentiment of microblogs and sharing behavior"
+  },
+  {
+   "title": "Engineering herbicide‐resistant oilseed rape by CRISPR/Cas9‐mediated cytosine base‐editing",
+   "key": "engineering herbicide resistant oilseed rape by crispr cas9 mediated cytosine base editing"
+  },
+  {
+   "title": "Enhanced Photoluminescence and Solar Cell Performance via Lewis Base Passivation of Organic–Inorganic Lead Halide Perovskites",
+   "key": "enhanced photoluminescence and solar cell performance via lewis base passivation of organic inorganic lead halide perovskites"
+  },
+  {
+   "title": "Evolutionary classification of CRISPR–Cas systems: a burst of class 2 and derived variants",
+   "key": "evolutionary classification of crispr cas systems a burst of class 2 and derived variants"
+  },
+  {
+   "title": "Explainable artificial intelligence enhances the ecological interpretability of black‐box species distribution models",
+   "key": "explainable artificial intelligence enhances the ecological interpretability of black box species distribution models"
+  },
+  {
+   "title": "FACE‐ing the facts: inconsistencies and interdependence among field, chamber and modeling studies of elevated [CO2] impacts on crop yield and food supply",
+   "key": "face ing the facts inconsistencies and interdependence among field chamber and modeling studies of elevated co2 impacts on crop yield and food supply"
+  },
+  {
+   "title": "FEFLOW: A Finite‐Element Ground Water Flow and Transport Modeling Tool",
+   "key": "feflow a finite element ground water flow and transport modeling tool"
+  },
+  {
+   "title": "FLUXNET: A New Tool to Study the Temporal and Spatial Variability of Ecosystem–Scale Carbon Dioxide, Water Vapor, and Energy Flux Densities",
+   "key": "fluxnet a new tool to study the temporal and spatial variability of ecosystem scale carbon dioxide water vapor and energy flux densities"
+  },
+  {
+   "title": "Facebook’s ‘fake news’ plan is doomed to failure – social media must do more to counter disinformation",
+   "key": "facebook s fake news plan is doomed to failure social media must do more to counter disinformation"
+  },
+  {
+   "title": "Fake newsy, trolle, boty i cyborgi w mediach społecznościowych",
+   "key": "fake newsy trolle boty i cyborgi w mediach społecznosciowych"
+  },
+  {
+   "title": "Fast, scalable generation of high‐quality protein multiple sequence alignments using Clustal Omega",
+   "key": "fast scalable generation of high quality protein multiple sequence alignments using clustal omega"
+  },
+  {
+   "title": "Fed4UL: A Cloud–Edge–End Collaborative Federated Learning Framework for Addressing the Non-IID Data Issue in UAV Logistics",
+   "key": "fed4ul a cloud edge end collaborative federated learning framework for addressing the non iid data issue in uav logistics"
+  },
+  {
+   "title": "Fighting Climate Change — Human Solidarity in a Divided World",
+   "key": "fighting climate change human solidarity in a divided world"
+  },
+  {
+   "title": "Flexible high power-per-weight perovskite solar cells with chromium oxide–metal contacts for improved stability in air",
+   "key": "flexible high power per weight perovskite solar cells with chromium oxide metal contacts for improved stability in air"
+  },
+  {
+   "title": "Formamidinium and Cesium Hybridization for Photo‐ and Moisture‐Stable Perovskite Solar Cell",
+   "key": "formamidinium and cesium hybridization for photo and moisture stable perovskite solar cell"
+  },
+  {
+   "title": "Functional Brain Networks Develop from a “Local to Distributed” Organization",
+   "key": "functional brain networks develop from a local to distributed organization"
+  },
+  {
+   "title": "Fundamental Carrier Lifetime Exceeding 1 µs in Cs 2 AgBiBr 6 Double Perovskite",
+   "key": "fundamental carrier lifetime exceeding 1 μs in cs 2 agbibr 6 double perovskite"
+  },
+  {
+   "title": "GPT (Generative Pre-Trained Transformer)— A Comprehensive Review on Enabling Technologies, Potential Applications, Emerging Challenges, and Future Directions",
+   "key": "gpt generative pre trained transformer a comprehensive review on enabling technologies potential applications emerging challenges and future directions"
+  },
+  {
+   "title": "GRNN: Generative Regression Neural Network—A Data Leakage Attack for Federated Learning",
+   "key": "grnn generative regression neural network a data leakage attack for federated learning"
+  },
+  {
+   "title": "Generative artificial intelligence and building design: early photorealistic render visualization of façades using local identity-trained models",
+   "key": "generative artificial intelligence and building design early photorealistic render visualization of facades using local identity trained models"
+  },
+  {
+   "title": "Genetic structure and local adaptation of European wheat yellow rust populations: the role of temperature‐specific adaptation",
+   "key": "genetic structure and local adaptation of european wheat yellow rust populations the role of temperature specific adaptation"
+  },
+  {
+   "title": "Genome editing in maize directed by CRISPR–Cas9 ribonucleoprotein complexes",
+   "key": "genome editing in maize directed by crispr cas9 ribonucleoprotein complexes"
+  },
+  {
+   "title": "Genome editing with CRISPR–Cas nucleases, base editors, transposases and prime editors",
+   "key": "genome editing with crispr cas nucleases base editors transposases and prime editors"
+  },
+  {
+   "title": "Genome-Wide Prediction of Highly Specific Guide RNA Spacers for CRISPR–Cas9-Mediated Genome Editing in Model Plants and Major Crops",
+   "key": "genome wide prediction of highly specific guide rna spacers for crispr cas9 mediated genome editing in model plants and major crops"
+  },
+  {
+   "title": "Getting started with meta‐analysis",
+   "key": "getting started with meta analysis"
+  },
+  {
+   "title": "GloFAS-ERA5 operational global river discharge reanalysis 1979–present",
+   "key": "glofas era5 operational global river discharge reanalysis 1979 present"
+  },
+  {
+   "title": "Global burden of 369 diseases and injuries in 204 countries and territories, 1990–2019: a systematic analysis for the Global Burden of Disease Study 2019",
+   "key": "global burden of 369 diseases and injuries in 204 countries and territories 1990 2019 a systematic analysis for the global burden of disease study 2019"
+  },
+  {
+   "title": "Global fire emissions and the contribution of deforestation, savanna, forest, agricultural, and peat fires (1997–2009)",
+   "key": "global fire emissions and the contribution of deforestation savanna forest agricultural and peat fires 1997 2009"
+  },
+  {
+   "title": "Global scale climate–crop yield relationships and the impacts of recent warming",
+   "key": "global scale climate crop yield relationships and the impacts of recent warming"
+  },
+  {
+   "title": "Guiding the Student’s Learning Curve: Augmenting Knowledge Distillation with Insights from GradCAM",
+   "key": "guiding the student s learning curve augmenting knowledge distillation with insights from gradcam"
+  },
+  {
+   "title": "Hallucination‐Free? Assessing the Reliability of Leading AI Legal Research Tools",
+   "key": "hallucination free assessing the reliability of leading ai legal research tools"
+  },
+  {
+   "title": "Harnessing protein folding neural networks for peptide–protein docking",
+   "key": "harnessing protein folding neural networks for peptide protein docking"
+  },
+  {
+   "title": "High-Performance CH3NH3PbI3‑Inverted Planar Perovskite Solar Cells with Fill Factor Over 83% via Excess Organic/Inorganic Halide",
+   "key": "high performance ch3nh3pbi3 inverted planar perovskite solar cells with fill factor over 83 via excess organic inorganic halide"
+  },
+  {
+   "title": "High-efficiency two-dimensional Ruddlesden–Popper perovskite solar cells",
+   "key": "high efficiency two dimensional ruddlesden popper perovskite solar cells"
+  },
+  {
+   "title": "Highly efficient C‐to‐T and A‐to‐G base editing in a Populus hybrid",
+   "key": "highly efficient c to t and a to g base editing in a populus hybrid"
+  },
+  {
+   "title": "High‐Throughput Assays to Assess the Functional Impact of Genetic Variants: A Road Towards Genomic‐Driven Medicine",
+   "key": "high throughput assays to assess the functional impact of genetic variants a road towards genomic driven medicine"
+  },
+  {
+   "title": "How Is ChatGPT’s Behavior Changing Over Time?",
+   "key": "how is chatgpt s behavior changing over time"
+  },
+  {
+   "title": "How far is single‐cell sequencing from clinical application?",
+   "key": "how far is single cell sequencing from clinical application"
+  },
+  {
+   "title": "Human RNase 4 improves mRNA sequence characterization by LC–MS/MS",
+   "key": "human rnase 4 improves mrna sequence characterization by lc ms ms"
+  },
+  {
+   "title": "Human–Algorithmic Bias: Source, Evolution, and Impact",
+   "key": "human algorithmic bias source evolution and impact"
+  },
+  {
+   "title": "Hybrid Organic‐Inorganic Perovskites Open a New Era for Low‐Cost, High Efficiency Solar Cells",
+   "key": "hybrid organic inorganic perovskites open a new era for low cost high efficiency solar cells"
+  },
+  {
+   "title": "I Asked a ChatGPT to Write an Editorial About How We Can Incorporate Chatbots Into Neurosurgical Research and Patient Care…",
+   "key": "i asked a chatgpt to write an editorial about how we can incorporate chatbots into neurosurgical research and patient care"
+  },
+  {
+   "title": "Identification of phosphorylation sites in βPIX and PAK1",
+   "key": "identification of phosphorylation sites in βpix and pak1"
+  },
+  {
+   "title": "Identifying Cancer Treatment Misinformation and Strategies to Mitigate Its Effects With Improved Radiation Oncologist–Patient Communication",
+   "key": "identifying cancer treatment misinformation and strategies to mitigate its effects with improved radiation oncologist patient communication"
+  },
+  {
+   "title": "Image processing with neural networks—a review",
+   "key": "image processing with neural networks a review"
+  },
+  {
+   "title": "Impact of climatic variabilities and extreme incidences on the physical environment, public health, and people’s livelihoods in Ethiopia",
+   "key": "impact of climatic variabilities and extreme incidences on the physical environment public health and people s livelihoods in ethiopia"
+  },
+  {
+   "title": "Impacts of climate change and climate extremes on major crops productivity in China at a global warming of 1.5 °C & 2.0 °C",
+   "key": "impacts of climate change and climate extremes on major crops productivity in china at a global warming of 1 5 c 2 0 c"
+  },
+  {
+   "title": "Importance of Spin–Orbit Coupling in Hybrid Organic/Inorganic Perovskites for Photovoltaic Applications",
+   "key": "importance of spin orbit coupling in hybrid organic inorganic perovskites for photovoltaic applications"
+  },
+  {
+   "title": "Improved performance and stability of perovskite solar cells by crystal crosslinking with alkylphosphonic acid ω-ammonium chlorides",
+   "key": "improved performance and stability of perovskite solar cells by crystal crosslinking with alkylphosphonic acid ω ammonium chlorides"
+  },
+  {
+   "title": "Improving Data‐Driven Global Weather Prediction Using Deep Convolutional Neural Networks on a Cubed Sphere",
+   "key": "improving data driven global weather prediction using deep convolutional neural networks on a cubed sphere"
+  },
+  {
+   "title": "Increased heat stress reduces future yields of three major crops in Pakistan’s Punjab region despite intensification of irrigation.",
+   "key": "increased heat stress reduces future yields of three major crops in pakistan s punjab region despite intensification of irrigation"
+  },
+  {
+   "title": "Inorganic–organic halide perovskites for new photovoltaic technology",
+   "key": "inorganic organic halide perovskites for new photovoltaic technology"
+  },
+  {
+   "title": "Instantaneous estimation of motor cortical neural encoding for online brain–machine interfaces",
+   "key": "instantaneous estimation of motor cortical neural encoding for online brain machine interfaces"
+  },
+  {
+   "title": "Intelligent demand-side energy management via optimized ANFIS–gene expression programming in hybrid renewable–grid systems",
+   "key": "intelligent demand side energy management via optimized anfis gene expression programming in hybrid renewable grid systems"
+  },
+  {
+   "title": "InteractionGraphNet: A Novel and Efficient Deep Graph Representation Learning Framework for Accurate Protein–Ligand Interaction Predictions",
+   "key": "interactiongraphnet a novel and efficient deep graph representation learning framework for accurate protein ligand interaction predictions"
+  },
+  {
+   "title": "Interfacial Strain Release from the WS 2 /CsPbBr 3 van der Waals Heterostructure for 1.7 V Voltage All‐Inorganic Perovskite Solar Cells",
+   "key": "interfacial strain release from the ws 2 cspbbr 3 van der waals heterostructure for 1 7 v voltage all inorganic perovskite solar cells"
+  },
+  {
+   "title": "Interim Results of a Phase 1–2a Trial of Ad26.COV2.S Covid-19 Vaccine",
+   "key": "interim results of a phase 1 2a trial of ad26 cov2 s covid 19 vaccine"
+  },
+  {
+   "title": "Interpretable and explainable machine learning: A methods‐centric overview with concrete examples",
+   "key": "interpretable and explainable machine learning a methods centric overview with concrete examples"
+  },
+  {
+   "title": "Interpreting artificial intelligence models: a systematic review on the application of LIME and SHAP in Alzheimer’s disease detection",
+   "key": "interpreting artificial intelligence models a systematic review on the application of lime and shap in alzheimer s disease detection"
+  },
+  {
+   "title": "Introducing Federated Learning into Internet of Things Ecosystems – Maintaining Cooperation Between Competing Parties",
+   "key": "introducing federated learning into internet of things ecosystems maintaining cooperation between competing parties"
+  },
+  {
+   "title": "It doesn’t take a village to fall for misinformation: Social media use, discussion heterogeneity preference, worry of the virus, faith in scientists, and COVID-19-related misinformation beliefs",
+   "key": "it doesn t take a village to fall for misinformation social media use discussion heterogeneity preference worry of the virus faith in scientists and covid 19 related misinformation beliefs"
+  },
+  {
+   "title": "J apanese S ociety for D ialysis T herapy C linical G uideline for “Maintenance Hemodialysis: Hemodialysis Prescriptions”",
+   "key": "j apanese s ociety for d ialysis t herapy c linical g uideline for maintenance hemodialysis hemodialysis prescriptions"
+  },
+  {
+   "title": "Knowledge Distillation Experiments: Comparative Analysis of Teacher–Student Architectures",
+   "key": "knowledge distillation experiments comparative analysis of teacher student architectures"
+  },
+  {
+   "title": "Kolmogorov–Arnold graph neural networks for molecular property prediction",
+   "key": "kolmogorov arnold graph neural networks for molecular property prediction"
+  },
+  {
+   "title": "La Desinformación y las Fake news: Su distribución a través de las redes sociales",
+   "key": "la desinformacion y las fake news su distribucion a traves de las redes sociales"
+  },
+  {
+   "title": "LaGAT: link-aware graph attention network for drug–drug interaction prediction",
+   "key": "lagat link aware graph attention network for drug drug interaction prediction"
+  },
+  {
+   "title": "Lattice Modulation of Alkali Metal Cations Doped Cs 1− x R x PbBr 3 Halides for Inorganic Perovskite Solar Cells",
+   "key": "lattice modulation of alkali metal cations doped cs 1 x r x pbbr 3 halides for inorganic perovskite solar cells"
+  },
+  {
+   "title": "Lead‐Free Organic–Inorganic Hybrid Perovskites for Photovoltaic Applications: Recent Advances and Perspectives",
+   "key": "lead free organic inorganic hybrid perovskites for photovoltaic applications recent advances and perspectives"
+  },
+  {
+   "title": "Learning Spherical Radiance Field for Efficient 360° Unbounded Novel View Synthesis",
+   "key": "learning spherical radiance field for efficient 360 unbounded novel view synthesis"
+  },
+  {
+   "title": "Let’s Be Self-generated via Step by Step: A Curriculum Learning Approach to Automated Reasoning with Large Language Models",
+   "key": "let s be self generated via step by step a curriculum learning approach to automated reasoning with large language models"
+  },
+  {
+   "title": "Leveraging AI in E-Learning: Personalized Learning and Adaptive Assessment through Cognitive Neuropsychology—A Systematic Analysis",
+   "key": "leveraging ai in e learning personalized learning and adaptive assessment through cognitive neuropsychology a systematic analysis"
+  },
+  {
+   "title": "Linkages among climate change, crop yields and Mexico–US cross-border migration",
+   "key": "linkages among climate change crop yields and mexico us cross border migration"
+  },
+  {
+   "title": "Lipid Nanoparticle–mRNA Formulations for Therapeutic Applications",
+   "key": "lipid nanoparticle mrna formulations for therapeutic applications"
+  },
+  {
+   "title": "Long short term memory–convolutional neural network based deep hybrid approach for solar irradiance forecasting",
+   "key": "long short term memory convolutional neural network based deep hybrid approach for solar irradiance forecasting"
+  },
+  {
+   "title": "MAC/FAC: A Model of Similarity‐Based Retrieval",
+   "key": "mac fac a model of similarity based retrieval"
+  },
+  {
+   "title": "MUFOLD‐SS: New deep inception‐inside‐inception networks for protein secondary structure prediction",
+   "key": "mufold ss new deep inception inside inception networks for protein secondary structure prediction"
+  },
+  {
+   "title": "Machine Learning in Weather Prediction and Climate Analyses—Applications and Perspectives",
+   "key": "machine learning in weather prediction and climate analyses applications and perspectives"
+  },
+  {
+   "title": "Machine Learning with Enormous “Synthetic” Data Sets: Predicting Glass Transition Temperature of Polyimides Using Graph Convolutional Neural Networks",
+   "key": "machine learning with enormous synthetic data sets predicting glass transition temperature of polyimides using graph convolutional neural networks"
+  },
+  {
+   "title": "Messenger ribonucleic acid vaccines for severe acute respiratory syndrome coronavirus-2 – a review",
+   "key": "messenger ribonucleic acid vaccines for severe acute respiratory syndrome coronavirus 2 a review"
+  },
+  {
+   "title": "Methodologies toward Efficient and Stable Cesium Lead Halide Perovskite‐Based Solar Cells",
+   "key": "methodologies toward efficient and stable cesium lead halide perovskite based solar cells"
+  },
+  {
+   "title": "Microplastic Contamination in Shrimps from the Negombo Lagoon—Sri Lanka",
+   "key": "microplastic contamination in shrimps from the negombo lagoon sri lanka"
+  },
+  {
+   "title": "Microplastic contamination in soil environment – a review",
+   "key": "microplastic contamination in soil environment a review"
+  },
+  {
+   "title": "Microplastics in drinking water treatment – Current knowledge and research needs",
+   "key": "microplastics in drinking water treatment current knowledge and research needs"
+  },
+  {
+   "title": "Microplastics research—from sink to source",
+   "key": "microplastics research from sink to source"
+  },
+  {
+   "title": "MisRoBÆRTa: Transformers versus Misinformation",
+   "key": "misrobærta transformers versus misinformation"
+  },
+  {
+   "title": "Modeling of particle sizes for industrial HPGR products by a unique explainable AI tool- A “Conscious Lab” development",
+   "key": "modeling of particle sizes for industrial hpgr products by a unique explainable ai tool a conscious lab development"
+  },
+  {
+   "title": "Modelling species distributions in Britain: a hierarchical integration of climate and land‐cover data",
+   "key": "modelling species distributions in britain a hierarchical integration of climate and land cover data"
+  },
+  {
+   "title": "Movements During Intended General Anesthesia and Psychologically Traumatic Accidental Awareness: Explanatory Role of the “Efference Copy Network”",
+   "key": "movements during intended general anesthesia and psychologically traumatic accidental awareness explanatory role of the efference copy network"
+  },
+  {
+   "title": "Moving beyond photosynthesis: from carbon source to sink‐driven vegetation modeling",
+   "key": "moving beyond photosynthesis from carbon source to sink driven vegetation modeling"
+  },
+  {
+   "title": "Moving beyond “algorithmic bias is a data problem”",
+   "key": "moving beyond algorithmic bias is a data problem"
+  },
+  {
+   "title": "Multi-Modality Cascaded Convolutional Neural Networks for Alzheimer’s Disease Diagnosis",
+   "key": "multi modality cascaded convolutional neural networks for alzheimer s disease diagnosis"
+  },
+  {
+   "title": "M‐PINN : A mesh‐based physics‐informed neural network for linear elastic problems in solid mechanics",
+   "key": "m pinn a mesh based physics informed neural network for linear elastic problems in solid mechanics"
+  },
+  {
+   "title": "New CRISPR–Cas systems from uncultivated microbes",
+   "key": "new crispr cas systems from uncultivated microbes"
+  },
+  {
+   "title": "Next‐Generation Vaccines: Nanoparticle‐Mediated DNA and mRNA Delivery",
+   "key": "next generation vaccines nanoparticle mediated dna and mrna delivery"
+  },
+  {
+   "title": "Nyströmformer: A Nyström-based Algorithm for Approximating Self-Attention",
+   "key": "nystromformer a nystrom based algorithm for approximating self attention"
+  },
+  {
+   "title": "On Large Language Models’ Hallucination with Regard to Known Facts",
+   "key": "on large language models hallucination with regard to known facts"
+  },
+  {
+   "title": "On the Properties of Neural Machine Translation: Encoder–Decoder Approaches",
+   "key": "on the properties of neural machine translation encoder decoder approaches"
+  },
+  {
+   "title": "Online State-of-Health Estimation for Fast-Charging Lithium-Ion Batteries Based on a Transformer–Long Short-Term Memory Neural Network",
+   "key": "online state of health estimation for fast charging lithium ion batteries based on a transformer long short term memory neural network"
+  },
+  {
+   "title": "Open secrets: the British ‘migrated archives’, colonial history, and postcolonial history",
+   "key": "open secrets the british migrated archives colonial history and postcolonial history"
+  },
+  {
+   "title": "Opinion Paper: “So what if ChatGPT wrote it?” Multidisciplinary perspectives on opportunities, challenges and implications of generative conversational AI for research, practice and policy",
+   "key": "opinion paper so what if chatgpt wrote it multidisciplinary perspectives on opportunities challenges and implications of generative conversational ai for research practice and policy"
+  },
+  {
+   "title": "Opinions can be incorrect (in our opinion)! On data protection law’s accuracy principle",
+   "key": "opinions can be incorrect in our opinion on data protection law s accuracy principle"
+  },
+  {
+   "title": "Organic–Inorganic Hybrid Devices—Perovskite-Based Devices",
+   "key": "organic inorganic hybrid devices perovskite based devices"
+  },
+  {
+   "title": "Organic–Inorganic Perovskites: Structural Versatility for Functional Materials Design",
+   "key": "organic inorganic perovskites structural versatility for functional materials design"
+  },
+  {
+   "title": "Organic–inorganic halide perovskite based solar cells – revolutionary progress in photovoltaics",
+   "key": "organic inorganic halide perovskite based solar cells revolutionary progress in photovoltaics"
+  },
+  {
+   "title": "\"FACT-CHECKING IN 2022: MISINFORMATION THEMES AND FACEBOOK USERS' REACTIONS\"",
+   "key": "fact checking in 2022 misinformation themes and facebook users reactions"
+  },
+  {
+   "title": "A Deep Learning Approach for Optimization of Systematic Signal Detection in Financial Trading Systems with Big Data",
+   "key": "a deep learning approach for optimization of systematic signal detection in financial trading systems with big data"
+  },
+  {
+   "title": "A Review of Self-regulated Learning: Six Models and Four Directions for Research",
+   "key": "a review of self regulated learning six models and four directions for research"
+  },
+  {
+   "title": "A Systematic Survey of Self-Evolving Agents: From Model-Centric to Environment-Driven Co-Evolution",
+   "key": "a systematic survey of self evolving agents from model centric to environment driven co evolution"
+  },
+  {
+   "title": "A hybrid model for spatiotemporal forecasting of PM2.5 based on graph convolutional neural network and long short-term memory",
+   "key": "a hybrid model for spatiotemporal forecasting of pm2 5 based on graph convolutional neural network and long short term memory"
+  },
+  {
+   "title": "A strategic review on processing routes towards highly efficient perovskite solar cells",
+   "key": "a strategic review on processing routes towards highly efficient perovskite solar cells"
+  },
+  {
+   "title": "AI2: Safety and Robustness Certification of Neural Networks with Abstract Interpretation",
+   "key": "ai2 safety and robustness certification of neural networks with abstract interpretation"
+  },
+  {
+   "title": "Adaptive Coding of Action Values in the Human Rostral Cingulate Zone",
+   "key": "adaptive coding of action values in the human rostral cingulate zone"
+  },
+  {
+   "title": "Adversarial attacks and defenses in deep learning",
+   "key": "adversarial attacks and defenses in deep learning"
+  },
+  {
+   "title": "An Empirical Evaluation of Prompting Strategies for Large Language Models in Zero-Shot Clinical Natural Language Processing: Algorithm Development and Validation Study",
+   "key": "an empirical evaluation of prompting strategies for large language models in zero shot clinical natural language processing algorithm development and validation study"
+  },
+  {
+   "title": "Analyzing Classifiers: Fisher Vectors and Deep Neural Networks",
+   "key": "analyzing classifiers fisher vectors and deep neural networks"
+  },
+  {
+   "title": "Assessment of Efficacy and Safety of mRNA COVID-19 Vaccines in Children Aged 5 to 11 Years",
+   "key": "assessment of efficacy and safety of mrna covid 19 vaccines in children aged 5 to 11 years"
+  },
+  {
+   "title": "BLINDSPOT: A Benchmark for Safety and Refusal Calibration in Long-Horizon Tool-Using Agents",
+   "key": "blindspot a benchmark for safety and refusal calibration in long horizon tool using agents"
+  },
+  {
+   "title": "Bias-Aware Machine Learning: A Framework for Fairness-Constrained Optimization in Algorithmic Decision-Making",
+   "key": "bias aware machine learning a framework for fairness constrained optimization in algorithmic decision making"
+  },
+  {
+   "title": "CA-Net: Comprehensive Attention Convolutional Neural Networks for Explainable Medical Image Segmentation",
+   "key": "ca net comprehensive attention convolutional neural networks for explainable medical image segmentation"
+  },
+  {
+   "title": "Can Large Language Models Transform Computational Social Science?",
+   "key": "can large language models transform computational social science"
+  },
+  {
+   "title": "ChatGPT: Jack of all trades, master of none",
+   "key": "chatgpt jack of all trades master of none"
+  },
+  {
+   "title": "Cognitive alignment in cardiovascular AI: designing predictive models that think with, not just for, clinicians",
+   "key": "cognitive alignment in cardiovascular ai designing predictive models that think with not just for clinicians"
+  },
+  {
+   "title": "Compositionally restricted attention-based network for materials property predictions",
+   "key": "compositionally restricted attention based network for materials property predictions"
+  },
+  {
+   "title": "Convolutional Recurrent Deep Learning Model for Sentence Classification",
+   "key": "convolutional recurrent deep learning model for sentence classification"
+  },
+  {
+   "title": "DEEP LEARNING FOR VOLUMETRIC MEDICAL IMAGE SEGMENTATION",
+   "key": "deep learning for volumetric medical image segmentation"
+  },
+  {
+   "title": "Deep Convolutional Neural Networks Capabilities for Binary Classification of Polar Mesocyclones in Satellite Mosaics",
+   "key": "deep convolutional neural networks capabilities for binary classification of polar mesocyclones in satellite mosaics"
+  },
+  {
+   "title": "Deep Residual Learning for Image Recognition",
+   "key": "deep residual learning for image recognition"
+  },
+  {
+   "title": "DeepSeekMoE: Towards Ultimate Expert Specialization in Mixture-of-Experts Language Models",
+   "key": "deepseekmoe towards ultimate expert specialization in mixture of experts language models"
+  },
+  {
+   "title": "Different longitudinal patterns of nucleic acid and serology testing results based on disease severity of COVID-19 patients",
+   "key": "different longitudinal patterns of nucleic acid and serology testing results based on disease severity of covid 19 patients"
+  },
+  {
+   "title": "Distributed Adaptive Speculative Decoding: Accelerating Large Language Model Inference With Context-Aware Draft Selection",
+   "key": "distributed adaptive speculative decoding accelerating large language model inference with context aware draft selection"
+  },
+  {
+   "title": "EMSAM: enhanced multi-scale segment anything model for leaf disease segmentation",
+   "key": "emsam enhanced multi scale segment anything model for leaf disease segmentation"
+  },
+  {
+   "title": "Efficient DNA sequence compression with neural networks",
+   "key": "efficient dna sequence compression with neural networks"
+  },
+  {
+   "title": "Embryotoxicity of polystyrene microplastics in zebrafish Danio rerio",
+   "key": "embryotoxicity of polystyrene microplastics in zebrafish danio rerio"
+  },
+  {
+   "title": "Ensembles of Multiple Models and Architectures for Robust Brain Tumour Segmentation",
+   "key": "ensembles of multiple models and architectures for robust brain tumour segmentation"
+  },
+  {
+   "title": "Evolutionary-scale prediction of atomic-level protein structure with a language model",
+   "key": "evolutionary scale prediction of atomic level protein structure with a language model"
+  },
+  {
+   "title": "Exploring the U-Net++ Model for Automatic Brain Tumor Segmentation",
+   "key": "exploring the u net model for automatic brain tumor segmentation"
+  },
+  {
+   "title": "Fake News Classification using transformer based enhanced LSTM and BERT",
+   "key": "fake news classification using transformer based enhanced lstm and bert"
+  },
+  {
+   "title": "Federated Learning for intrusion detection system: Concepts, challenges and future directions",
+   "key": "federated learning for intrusion detection system concepts challenges and future directions"
+  },
+  {
+   "title": "Fooling LIME and SHAP: Adversarial Attacks on Post hoc Explanation Methods",
+   "key": "fooling lime and shap adversarial attacks on post hoc explanation methods"
+  },
+  {
+   "title": "GMAN: A Graph Multi-Attention Network for Traffic Prediction",
+   "key": "gman a graph multi attention network for traffic prediction"
+  },
+  {
+   "title": "Graph WaveNet for Deep Spatial-Temporal Graph Modeling",
+   "key": "graph wavenet for deep spatial temporal graph modeling"
+  },
+  {
+   "title": "Heat stress on agricultural workers exacerbates crop impacts of climate change",
+   "key": "heat stress on agricultural workers exacerbates crop impacts of climate change"
+  },
+  {
+   "title": "Images data practices for Semantic Segmentation of Breast Cancer using Deep Neural Network",
+   "key": "images data practices for semantic segmentation of breast cancer using deep neural network"
+  },
+  {
+   "title": "Improving detection of scanning attacks on heterogeneous networks with Federated Learning",
+   "key": "improving detection of scanning attacks on heterogeneous networks with federated learning"
+  },
+  {
+   "title": "Instant Photorealistic Neural Radiance Fields Stylization",
+   "key": "instant photorealistic neural radiance fields stylization"
+  },
+  {
+   "title": "Ion Migration in Organometal Trihalide Perovskite and Its Impact on Photovoltaic Efficiency and Stability",
+   "key": "ion migration in organometal trihalide perovskite and its impact on photovoltaic efficiency and stability"
+  },
+  {
+   "title": "LLMRagent: Reproducible Language-Model Agents for Research",
+   "key": "llmragent reproducible language model agents for research"
+  },
+  {
+   "title": "Learning Rotation-Equivariant Features for Visual Correspondence",
+   "key": "learning rotation equivariant features for visual correspondence"
+  },
+  {
+   "title": "LoFT: LoRA-Based Efficient and Robust Fine-Tuning Framework for Adversarial Training",
+   "key": "loft lora based efficient and robust fine tuning framework for adversarial training"
+  },
+  {
+   "title": "Machine learning in geosciences and remote sensing",
+   "key": "machine learning in geosciences and remote sensing"
+  },
+  {
+   "title": "MetaFormer is Actually What You Need for Vision",
+   "key": "metaformer is actually what you need for vision"
+  },
+  {
+   "title": "Microplastics in freshwaters and drinking water: Critical review and assessment of data quality",
+   "key": "microplastics in freshwaters and drinking water critical review and assessment of data quality"
+  },
+  {
+   "title": "Modeling the role of salience in the allocation of overt visual attention",
+   "key": "modeling the role of salience in the allocation of overt visual attention"
+  },
+  {
+   "title": "Multimodal Emotion Recognition Fusion Analysis Adapting BERT With Heterogeneous Feature Unification",
+   "key": "multimodal emotion recognition fusion analysis adapting bert with heterogeneous feature unification"
+  },
+  {
+   "title": "Neural Network Approach for Safety Climate Prediction",
+   "key": "neural network approach for safety climate prediction"
+  },
+  {
+   "title": "Occurrence, Fate, and Effect of Microplastics in Freshwater Systems",
+   "key": "occurrence fate and effect of microplastics in freshwater systems"
+  },
+  {
+   "title": "Operational testing of hydrological simulation models",
+   "key": "operational testing of hydrological simulation models"
+  },
+  {
+   "title": "PONDR-FIT: A meta-predictor of intrinsically disordered amino acids",
+   "key": "pondr fit a meta predictor of intrinsically disordered amino acids"
+  },
+  {
+   "title": "Perspectives and Prospects on mRNA Vaccine Development for COVID-19",
+   "key": "perspectives and prospects on mrna vaccine development for covid 19"
+  },
+  {
+   "title": "PlantDet: A Robust Multi-Model Ensemble Method Based on Deep Learning For Plant Disease Detection",
+   "key": "plantdet a robust multi model ensemble method based on deep learning for plant disease detection"
+  },
+  {
+   "title": "Predict then Propagate: Graph Neural Networks meet Personalized PageRank",
+   "key": "predict then propagate graph neural networks meet personalized pagerank"
+  },
+  {
+   "title": "Privacy-Preserving Traffic Flow Prediction: A Federated Learning Approach",
+   "key": "privacy preserving traffic flow prediction a federated learning approach"
+  },
+  {
+   "title": "Protein–Ligand Scoring with Convolutional Neural Networks",
+   "key": "protein ligand scoring with convolutional neural networks"
+  },
+  {
+   "title": "RS-MoE: A Vision–Language Model With Mixture of Experts for Remote Sensing Image Captioning and Visual Question Answering",
+   "key": "rs moe a vision language model with mixture of experts for remote sensing image captioning and visual question answering"
+  },
+  {
+   "title": "Recurrent residual U-Net for medical image segmentation",
+   "key": "recurrent residual u net for medical image segmentation"
+  },
+  {
+   "title": "Rethinking microplastics as a diverse contaminant suite",
+   "key": "rethinking microplastics as a diverse contaminant suite"
+  },
+  {
+   "title": "Routing Mamba: Scaling State Space Models with Mixture-of-Experts Projection",
+   "key": "routing mamba scaling state space models with mixture of experts projection"
+  },
+  {
+   "title": "Say No to the Discrimination: Learning Fair Graph Neural Networks with Limited Sensitive Attribute Information",
+   "key": "say no to the discrimination learning fair graph neural networks with limited sensitive attribute information"
+  },
+  {
+   "title": "Self-Supervised Speech Representation Learning: A Review",
+   "key": "self supervised speech representation learning a review"
+  },
+  {
+   "title": "Simulating the impact of climate change on maize production in Ethiopia, East Africa",
+   "key": "simulating the impact of climate change on maize production in ethiopia east africa"
+  },
+  {
+   "title": "Spatio Temporal Approach of Transformer-Based Satellite Orbit Determination Model",
+   "key": "spatio temporal approach of transformer based satellite orbit determination model"
+  },
+  {
+   "title": "Stronger temperature–moisture couplings exacerbate the impact of climate warming on global crop yields",
+   "key": "stronger temperature moisture couplings exacerbate the impact of climate warming on global crop yields"
+  },
+  {
+   "title": "TOPIQ: A Top-Down Approach From Semantics to Distortions for Image Quality Assessment",
+   "key": "topiq a top down approach from semantics to distortions for image quality assessment"
+  },
+  {
+   "title": "The CRISPR/Cas System mediates efficient genome engineering in Bombyx mori",
+   "key": "the crispr cas system mediates efficient genome engineering in bombyx mori"
+  },
+  {
+   "title": "The STRING database in 2023: protein–protein association networks and functional enrichment analyses for any sequenced genome of interest",
+   "key": "the string database in 2023 protein protein association networks and functional enrichment analyses for any sequenced genome of interest"
+  },
+  {
+   "title": "The now and future of ChatGPT and GPT in psychiatry",
+   "key": "the now and future of chatgpt and gpt in psychiatry"
+  },
+  {
+   "title": "Toward Training at ImageNet Scale with Differential Privacy",
+   "key": "toward training at imagenet scale with differential privacy"
+  },
+  {
+   "title": "Transfer learning with graph neural networks for improved molecular property prediction in the multi-fidelity setting",
+   "key": "transfer learning with graph neural networks for improved molecular property prediction in the multi fidelity setting"
+  },
+  {
+   "title": "URBAN TRAFFIC FLOW ANALYSIS BASED ON DEEP LEARNING CAR DETECTION FROM CCTV IMAGE SERIES",
+   "key": "urban traffic flow analysis based on deep learning car detection from cctv image series"
+  },
+  {
+   "title": "Updates on gene editing and its applications",
+   "key": "updates on gene editing and its applications"
+  },
+  {
+   "title": "Vision Xformers: Efficient Attention for Image Classification",
+   "key": "vision xformers efficient attention for image classification"
+  },
+  {
+   "title": "When Machine Learning Meets Privacy",
+   "key": "when machine learning meets privacy"
+  }
+ ],
+ "fuse": {
+  "lists": [
+   [
+    {
+     "id": "https://openalex.org/W1",
+     "title": "Attention Is All You Need",
+     "cited_by_count": 100000
+    },
+    {
+     "id": "https://openalex.org/W2",
+     "title": "BERT: Pre-training of Deep Bidirectional Transformers",
+     "cited_by_count": 90000
+    },
+    {
+     "id": "https://openalex.org/W3",
+     "title": "Café Müller",
+     "cited_by_count": 0
+    },
+    null,
+    {
+     "id": "https://openalex.org/W4",
+     "title": null,
+     "cited_by_count": 0
+    },
+    {
+     "id": "https://openalex.org/W5",
+     "title": "?!",
+     "cited_by_count": 0
+    }
+   ],
+   [
+    {
+     "id": "https://openalex.org/W6",
+     "title": "BERT: pre-training of deep bidirectional transformers!",
+     "cited_by_count": 0
+    },
+    {
+     "id": "https://openalex.org/W7",
+     "title": "attention is all you need",
+     "cited_by_count": 0
+    },
+    {
+     "id": "https://openalex.org/W8",
+     "title": "A third paper",
+     "cited_by_count": 0
+    },
+    {
+     "id": "https://openalex.org/W9",
+     "title": "Cafe Muller",
+     "cited_by_count": 0
+    }
+   ],
+   [
+    {
+     "id": "https://openalex.org/W10",
+     "title": "A fourth paper",
+     "cited_by_count": 0
+    },
+    {
+     "id": "https://openalex.org/W11",
+     "title": "A third paper",
+     "cited_by_count": 0
+    },
+    {
+     "id": "https://openalex.org/W12",
+     "title": "Attention is all you need.",
+     "cited_by_count": 0
+    }
+   ],
+   []
+  ],
+  "expected": [
+   {
+    "id": "https://openalex.org/W1",
+    "_rrf": 0.04839549075403121
+   },
+   {
+    "id": "https://openalex.org/W2",
+    "_rrf": 0.03252247488101534
+   },
+   {
+    "id": "https://openalex.org/W8",
+    "_rrf": 0.03200204813108039
+   },
+   {
+    "id": "https://openalex.org/W3",
+    "_rrf": 0.03149801587301587
+   },
+   {
+    "id": "https://openalex.org/W10",
+    "_rrf": 0.01639344262295082
+   }
+  ]
+ }
+}
