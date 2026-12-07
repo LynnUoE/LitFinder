@@ -174,6 +174,19 @@ GOOGLE_OAUTH_CLIENT_SECRET=...
 
 `PUBLIC_URL` 保持原样即可：生产环境的 compose 文件会用 `https://SITE_ADDRESS` 覆盖它，所以与上面的回调地址一致，会话 cookie 是 `__Host-litfinder_session`（Secure、HttpOnly、SameSite=Lax）。如果某个服务商的 id 和 secret 只填了一个，或者配置了服务商但 `SECRET_KEY` 不足 32 个字符，`deploy/deploy.sh` 会拒绝启动任何服务。填好后再执行一次 `deploy/deploy.sh`，让应用读取新的配置。
 
+### 召回服务和学习排序模型（可选）
+
+两者默认关闭，不开也能正常搜索。README 介绍了[召回服务](../README.zh-CN.md#召回服务go)，[eval/ranker.md](../eval/ranker.md) 是学习排序模型的评测结果。要启用，在 `backend/.env` 中加入下面的一行或两行，然后运行 `deploy/deploy.sh`：
+
+```
+RECALL_SERVICE_URL=http://recall:8090
+RANKER=learned
+```
+
+- **召回服务。** 填了这个地址，`deploy/deploy.sh` 会同时构建并启动 `recall` 容器，以后更新时也会重新构建它。只有 web 容器能访问它。它不可用时，应用自己执行这些检索，并在日志中记录 `Recall service unavailable`。删掉这一行再运行脚本，就会停止并删除该容器。
+- **学习排序模型。** 它需要 reranker，所以 `RERANKER` 为 `none` 或为空时，脚本会在改动任何东西之前停下。只用语义召回时，它的得分不高于默认排序，启用前请先看评测结果。
+- **检查。** `deploy/deploy.sh ps` 中 `recall` 应显示为 healthy。应用只记录警告和错误，所以没有日志能确认排序模型：`deploy/deploy.sh exec -T web printenv RANKER` 会打印应用启动时使用的值。
+
 ## 5. 检查
 
 健康检查应该返回 `"status": "healthy"`、`checks` 下的 `"llm": {"status": "ok"}` 和 `"db": {"status": "ok"}`，以及当天的用量。如果 LLM 服务商不接受 API key（填错或过期），或者数据库没有响应，它会返回 503 和 `"status": "unhealthy"`，`deploy/deploy.sh ps` 里 web 容器也会显示 unhealthy：

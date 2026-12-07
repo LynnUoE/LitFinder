@@ -2,6 +2,7 @@
 # which runs:
 #   docker compose --env-file deploy/.env -f docker-compose.yml -f deploy/docker-compose.prod.yml \
 #     --profile mcp up -d --build
+# and adds --profile recall when backend/.env has RECALL_SERVICE_URL=http://recall:8090.
 #
 # Caddy terminates HTTPS on ports 80/443; the app and the MCP server are reachable only through it.
 # PostgreSQL is reachable only from the other containers, and its password comes from deploy/.env.
@@ -31,6 +32,9 @@ services:
 
   mcp:
     ports: !reset []
+    logging: *logging
+
+  recall:
     logging: *logging
 
   caddy:
